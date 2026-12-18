@@ -123,6 +123,9 @@ env.add(table);
 
 // ---------- Diorama ----------
 const world = new THREE.Group(); scene.add(world);
+// Knopfreihe (vorne) und Anzeige (hinten) drehen sich mit dem Blickwinkel des Spielers um die Insel
+const frontG = new THREE.Group(), backG = new THREE.Group(); world.add(frontG, backG);
+let uiYaw = null;
 world.position.set(0, 0.75, 0);
 
 const base = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 0.92, TOP - 0.006, 9), mat(0x8a6240));
@@ -280,7 +283,7 @@ function textPlane(w, h, px = 1024) {
 const buttons = [];
 function makeButton(x, color, text, onPress, hold = 0) {
   const z = R + 0.03;
-  const g = new THREE.Group(); g.position.set(x, 0, z); world.add(g);
+  const g = new THREE.Group(); g.position.set(x, 0, z); frontG.add(g);
   const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, TOP, 10), mat(0x6b4f36)); ped.position.y = TOP / 2;
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
   cap.position.y = TOP + 0.005;
@@ -713,7 +716,7 @@ function showHint(kind) {
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, 'Kneifen: Felsen und Klötze greifen und wegwerfen', 'Zeigen und kurz halten: Stoppschild auf den Weg', `Alle ${d.count} Wuschel von A nach B bringen`]);
   hintT = 14;
 }
-const hud = textPlane(0.3, 0.05, 1024); world.add(hud); hud.position.set(0, TOP + 0.17, -R - 0.02);
+const hud = textPlane(0.3, 0.05, 1024); backG.add(hud); hud.position.set(0, TOP + 0.17, -R - 0.02);
 let hudText = '';
 function updateHud() {
   let lines;
@@ -1158,6 +1161,7 @@ function buttonAt(inp) {
 function updateButtons(dt) {
   for (const b of buttons) {
     b.cool -= dt;
+    b.cap.getWorldPosition(V3); world.worldToLocal(V3); b.x = V3.x; b.z = V3.z;
     let touching = false, inColumn = false, high = false, who = null;
     for (const inp of xrInputs) {
       if (!inp.active) continue;
@@ -1595,7 +1599,19 @@ function updatePlacing(frame, dt) {
 
 // ---------- Effekte pro Frame ----------
 const camPos = new THREE.Vector3();
+function updateUiYaw(dt) {
+  // Nicht drehen, solange ein Finger auf einem Knopf ist
+  if (buttons.some(b => b.pressed) || xrInputs.some(i => i.btn)) return;
+  (renderer.xr.isPresenting ? renderer.xr.getCamera() : camera).getWorldPosition(camPos);
+  world.updateMatrixWorld(true);
+  V4.copy(camPos); world.worldToLocal(V4);
+  if (Math.hypot(V4.x, V4.z) < 0.05) return; // direkt von oben: Winkel unklar
+  const want = Math.atan2(V4.x, V4.z);
+  uiYaw = uiYaw === null ? want : lerpAngle(uiYaw, want, Math.min(1, dt * 2.5));
+  frontG.rotation.y = backG.rotation.y = uiYaw;
+}
 function updateFx(dt) {
+  updateUiYaw(dt);
   // Fingerspitzen & Strahlen
   for (const inp of xrInputs) {
     const v = inp.vis;
@@ -1698,7 +1714,7 @@ function updateFx(dt) {
   hint.visible = op > 0.01; hint.material.opacity = op;
   if (hint.visible) {
     if (mode === 'placing') hint.position.copy(world.position).add(V2.set(0, 0.3, 0));
-    else world.localToWorld(hint.position.set(0, TOP + 0.24, -0.1));
+    else backG.localToWorld(hint.position.set(0, TOP + 0.24, -0.1));
     renderer.xr.getCamera().getWorldPosition(camPos);
     hint.lookAt(camPos.x, hint.position.y, camPos.z);
   }
