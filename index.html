@@ -552,8 +552,8 @@ function tone(f0, f1, dur, type = 'sine', vol = 0.12) {
 
 // ---------- Eingaben ----------
 function makeInput(i) {
-  const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .8 });
-  const sph = () => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 12, 8), tipMat); m.visible = false; scene.add(m); return m; };
+  const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .9, depthTest: false, depthWrite: false });
+  const sph = () => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 8), tipMat); m.renderOrder = 31; m.visible = false; scene.add(m); return m; };
   const lineGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, -1], 3));
   const ray = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: .8 }));
   ray.frustumCulled = false; ray.visible = false; scene.add(ray);
@@ -572,13 +572,65 @@ function makeInput(i) {
     vis: { tipMat, thumb: sph(), index: sph(), ray, aim, aimFill, dbg: null, dbgText: '' }
   };
 }
+// ---------- Geister-Hände (wie bei der Quest): leuchtender Umriss, immer über der Welt sichtbar ----------
+function ghostMaterial() {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, depthWrite: false, depthTest: false });
+  const rim = { value: new THREE.Color(0xffffff) }, fill = { value: 0.1 };
+  m.userData.rim = rim; m.userData.fill = fill;
+  m.onBeforeCompile = sh => {
+    sh.uniforms.rimColor = rim; sh.uniforms.fillA = fill;
+    sh.fragmentShader = 'uniform vec3 rimColor;\nuniform float fillA;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', `#include <dithering_fragment>
+      float fr = 1.0 - abs(dot(normalize(normal), normalize(vViewPosition)));
+      float edge = smoothstep(0.45, 0.95, fr);
+      gl_FragColor = vec4(rimColor, clamp(edge * 0.95 + fillA, 0.0, 1.0));`);
+  };
+  return m;
+}
+const THUMBJ = ['thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'];
+const BONES = [['wrist', 'thumb-metacarpal']];
+for (let k = 0; k < 3; k++) BONES.push([THUMBJ[k], THUMBJ[k + 1]]);
+for (const f of ['index', 'middle', 'ring', 'pinky']) {
+  const ch = ['metacarpal', 'phalanx-proximal', 'phalanx-intermediate', 'phalanx-distal', 'tip'].map(x => `${f}-finger-${x}`);
+  BONES.push(['wrist', ch[0]]);
+  for (let k = 0; k < 4; k++) BONES.push([ch[k], ch[k + 1]]);
+}
+BONES.push(['index-finger-phalanx-proximal', 'middle-finger-phalanx-proximal'], ['middle-finger-phalanx-proximal', 'ring-finger-phalanx-proximal'], ['ring-finger-phalanx-proximal', 'pinky-finger-phalanx-proximal']);
+const SKJ = [...new Set(BONES.flat())];
+// Ersatz-Hand aus Kapseln, falls das Hand-Modell nicht geladen werden kann
+function makeSkeleton(m) {
+  const sph = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), m, SKJ.length);
+  const cyl = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 10, 1, true), m, BONES.length);
+  for (const x of [sph, cyl]) { x.frustumCulled = false; x.renderOrder = 30; x.visible = false; scene.add(x); }
+  return { sph, cyl };
+}
+const UPV = new THREE.Vector3(0, 1, 0);
+function updateSkeleton(inp) {
+  const j = inp.hand.joints, sk = inp.skel;
+  SKJ.forEach((n, k) => {
+    const jt = j[n]; const r = (jt.jointRadius || 0.008) * 1.05;
+    dummy.position.copy(jt.position); dummy.quaternion.identity(); dummy.scale.setScalar(r); dummy.updateMatrix();
+    sk.sph.setMatrixAt(k, dummy.matrix);
+  });
+  BONES.forEach(([a, b], k) => {
+    const pa = j[a].position, pb = j[b].position;
+    V3.subVectors(pb, pa); const len = V3.length() || 1e-4;
+    const r = Math.min(j[a].jointRadius || 0.008, j[b].jointRadius || 0.008) * 1.05;
+    dummy.position.addVectors(pa, pb).multiplyScalar(0.5);
+    dummy.quaternion.setFromUnitVectors(UPV, V3.divideScalar(len));
+    dummy.scale.set(r, len, r); dummy.updateMatrix();
+    sk.cyl.setMatrixAt(k, dummy.matrix);
+  });
+  sk.sph.instanceMatrix.needsUpdate = true; sk.cyl.instanceMatrix.needsUpdate = true;
+}
 const handFactory = new XRHandModelFactory();
 const handModels = [];
 const xrInputs = [0, 1].map(i => {
   const inp = makeInput(i);
   inp.controller = renderer.xr.getController(i); scene.add(inp.controller);
   inp.hand = renderer.xr.getHand(i); scene.add(inp.hand);
-  const hm = handFactory.createHandModel(inp.hand, 'spheres'); inp.hand.add(hm); handModels.push(hm);
+  inp.ghostMat = ghostMaterial();
+  const hm = handFactory.createHandModel(inp.hand, 'mesh'); inp.hand.add(hm); handModels.push(hm);
+  inp.handModel = hm; inp.meshReady = false; inp.skel = makeSkeleton(inp.ghostMat);
   const c = inp.controller;
   c.addEventListener('connected', e => { inp.source = e.data; requestInputHitTest(inp); });
   c.addEventListener('disconnected', () => {
@@ -1322,6 +1374,21 @@ function updateFx(dt) {
     } else { v.thumb.visible = v.index.visible = false; }
     if (mode !== 'placed' && inp.kind === 'hand') { v.ray.visible = false; v.aim.visible = false; }
   }
+  // Hände: Modell mit Geister-Material, sonst Kapsel-Skelett
+  for (const inp of xrInputs) {
+    if (!inp.meshReady) {
+      inp.handModel.traverse(o => { if (o.isMesh) { o.material = inp.ghostMat; o.renderOrder = 30; o.frustumCulled = false; inp.meshReady = true; } });
+    }
+    const showHand = inp.active && inp.kind === 'hand';
+    inp.handModel.visible = showHand && inp.meshReady;
+    const useSkel = showHand && !inp.meshReady && inp.lost === 0;
+    inp.skel.sph.visible = inp.skel.cyl.visible = useSkel;
+    if (useSkel) updateSkeleton(inp);
+    if (showHand) {
+      inp.ghostMat.userData.rim.value.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : inp.pointing ? 0x67e8f9 : 0xffffff);
+      inp.ghostMat.userData.fill.value = inp.pinching ? 0.16 : 0.08;
+    }
+  }
   // Debug-Anzeige über jeder Hand: erkannte Geste, Kneif-Abstand, Fingerkrümmung
   for (const inp of xrInputs) {
     const d = inp.vis.dbg;
@@ -1413,7 +1480,6 @@ async function startXR(xrMode) {
 renderer.xr.addEventListener('sessionstart', () => {
   const session = renderer.xr.getSession();
   env.visible = !isAR; scene.background = isAR ? null : BG;
-  handModels.forEach(h => h.visible = !isAR);
   $('ui').style.display = 'none';
   world.scale.setScalar(1);
   if (isAR && session.requestHitTestSource) {
