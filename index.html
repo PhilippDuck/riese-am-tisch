@@ -45,7 +45,8 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
       <li><b>Zeigen und kurz halten</b> auf die Wiese: Ziel setzen, die Wuschel laufen hin</li>
       <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
       <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
-      <li><b>Knöpfe vorne antippen</b>: Neu platzieren, Mehr!, Aufräumen</li>
+      <li><b>Knöpfe vorne von oben antippen</b>: Mehr!, Aufräumen, Debug. „Neu platzieren“ kurz gedrückt halten</li>
+      <li><b>Debug</b> zeigt über jeder Hand die erkannte Geste, den Kneif-Abstand und die Fingerkrümmung</li>
       <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
       <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Ziel, Taste R halten = Regen</li>
     </ul>
@@ -70,6 +71,21 @@ const clamp = THREE.MathUtils.clamp;
 const lerpAngle = (a, b, t) => { const d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * t; };
 const $ = id => document.getElementById(id);
 let inIframe = true; try { inIframe = window.self !== window.top; } catch (e) {}
+let curFrame = null, worldAnchor = null, debugOn = false;
+
+// One-Euro-Filter: glättet Zittern bei langsamer Bewegung, folgt schnellen Bewegungen ohne Verzögerung
+class OneEuro {
+  constructor(minCut = 1.2, beta = 6, dCut = 1) { this.minCut = minCut; this.beta = beta; this.dCut = dCut; this.x = null; this.dx = new THREE.Vector3(); this.tmp = new THREE.Vector3(); }
+  static a(dt, fc) { const tau = 1 / (2 * Math.PI * fc); return 1 / (1 + tau / Math.max(dt, 1e-4)); }
+  filter(v, dt) {
+    if (!this.x) { this.x = v.clone(); this.dx.set(0, 0, 0); return this.x; }
+    this.tmp.subVectors(v, this.x).divideScalar(Math.max(dt, 1e-4));
+    this.dx.lerp(this.tmp, OneEuro.a(dt, this.dCut));
+    this.x.lerp(v, OneEuro.a(dt, this.minCut + this.beta * this.dx.length()));
+    return this.x;
+  }
+  reset() { this.x = null; }
+}
 
 // ---------- Renderer / Szene ----------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -177,15 +193,17 @@ function textPlane(w, h, px = 1024) {
 
 // ---------- Knöpfe ----------
 const buttons = [];
-function makeButton(x, color, text, onPress) {
+function makeButton(x, color, text, onPress, hold = 0) {
   const z = R + 0.03;
   const g = new THREE.Group(); g.position.set(x, 0, z); world.add(g);
   const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, TOP, 10), mat(0x6b4f36)); ped.position.y = TOP / 2;
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
   cap.position.y = TOP + 0.005;
-  const lbl = textPlane(0.07, 0.017, 512); lbl.userData.draw([text]); lbl.position.set(0, TOP + 0.03, 0); lbl.rotation.x = -0.35;
-  g.add(ped, cap, lbl);
-  const b = { cap, x, z, onPress, pressed: false, cool: 0, push: 0 };
+  const lbl = textPlane(0.06, 0.016, 512); lbl.userData.draw([text]); lbl.position.set(0, TOP + 0.03, 0); lbl.rotation.x = -0.35;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  ring.position.y = TOP + 0.011; ring.visible = false;
+  g.add(ped, cap, lbl, ring);
+  const b = { cap, ring, x, z, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0 };
   cap.userData.button = b; buttons.push(b); return b;
 }
 
@@ -276,20 +294,21 @@ const dummy = new THREE.Object3D();
 
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
-makeButton(-0.07, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); else things.forEach(t => dropIn(t, true)); });
-makeButton(0, 0xffd166, 'Mehr!', () => {
+makeButton(-0.09, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); else things.forEach(t => dropIn(t, true)); }, 0.6);
+makeButton(-0.03, 0xffd166, 'Mehr!', () => {
   for (let i = 0; i < 2; i++) if (creatures.length < 16) makeCreature(creatureCols[creatures.length % creatureCols.length]);
   const kinds = ['cube', 'plank', 'pillar', 'roof'];
   for (let i = 0; i < 2; i++) if (things.length - creatures.length < 30) makeBlock(kinds[Math.floor(Math.random() * 4)], blockCols[Math.floor(Math.random() * 6)]);
 });
-makeButton(0.07, 0xff8fab, 'Aufräumen', () => things.forEach(t => { if (t.held) { t.held.held = null; t.held = null; } dropIn(t, true); }));
+makeButton(0.03, 0xff8fab, 'Aufräumen', () => things.forEach(t => { if (t.held) { t.held.held = null; t.held = null; } dropIn(t, true); }));
+makeButton(0.09, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
 
 // ---------- Hinweis-Tafel, Fadenkreuz ----------
 const hint = textPlane(0.42, 0.17, 1024); hint.visible = false; scene.add(hint);
 let hintT = 0;
 function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Welt platzieren', 'Schau auf eine Tischfläche', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Controller: Trigger']); hintT = Infinity; }
-  else { hint.userData.draw(['Riese am Tisch', 'Kneifen: Klötze, Steine und Wuschel greifen und werfen', 'Zeigen und kurz halten: Ziel für die Wuschel', 'Flache Hand über der Welt: Regenwolke', 'Beide Hände ins Leere kneifen: drehen, zoomen, schieben', 'Knöpfe vorne antippen']); hintT = 30; }
+  else { hint.userData.draw(['Riese am Tisch', 'Kneifen: Klötze, Steine und Wuschel greifen und werfen', 'Zeigen und kurz halten: Ziel für die Wuschel', 'Flache Hand über der Welt: Regenwolke', 'Beide Hände ins Leere kneifen: drehen, zoomen, schieben', 'Knöpfe vorne von oben antippen']); hintT = 30; }
 }
 const reticle = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.085, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85 }));
 reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
@@ -333,7 +352,9 @@ function makeInput(i) {
     poke: new THREE.Vector3(), hasPoke: false, pointing: false, rayO: new THREE.Vector3(), rayD: new THREE.Vector3(0, 0, -1),
     palmDown: false, palmPos: new THREE.Vector3(), held: null, offset: new THREE.Matrix4(), freePinch: false,
     rayGrab: false, rayGrabDist: 0, aimT: 0, aimFired: false, aimLast: new THREE.Vector3(), forced: null, hoverThing: null,
-    vis: { tipMat, thumb: sph(), index: sph(), ray, aim, aimFill }
+    lost: 0, hadHand: false, pinchCnt: 0, pinchGap: 1, pinchStartT: -9, gesture: '', palmCnt: 0, pointCnt: 0, hitSource: null,
+    fPinch: new OneEuro(1.5, 8), fPoke: new OneEuro(1.5, 8), fRayO: new OneEuro(1, 5), fRayD: new OneEuro(1, 3), fPalm: new OneEuro(1, 5),
+    vis: { tipMat, thumb: sph(), index: sph(), ray, aim, aimFill, dbg: null, dbgText: '' }
   };
 }
 const handFactory = new XRHandModelFactory();
@@ -344,9 +365,13 @@ const xrInputs = [0, 1].map(i => {
   inp.hand = renderer.xr.getHand(i); scene.add(inp.hand);
   const hm = handFactory.createHandModel(inp.hand, 'spheres'); inp.hand.add(hm); handModels.push(hm);
   const c = inp.controller;
-  c.addEventListener('connected', e => { inp.source = e.data; });
-  c.addEventListener('disconnected', () => { inp.source = null; inp.selectPressed = false; inp.squeezePressed = false; });
-  c.addEventListener('selectstart', () => { inp.selectPressed = true; });
+  c.addEventListener('connected', e => { inp.source = e.data; requestInputHitTest(inp); });
+  c.addEventListener('disconnected', () => {
+    inp.source = null; inp.selectPressed = false; inp.squeezePressed = false;
+    try { inp.hitSource?.cancel(); } catch (er) {} inp.hitSource = null;
+  });
+  const dbg = textPlane(0.11, 0.028, 512); dbg.visible = false; scene.add(dbg); inp.vis.dbg = dbg;
+  c.addEventListener('selectstart', () => { inp.selectPressed = true; inp.pinchStartT = T; });
   c.addEventListener('selectend', () => { inp.selectPressed = false; });
   c.addEventListener('squeezestart', () => { inp.squeezePressed = true; });
   c.addEventListener('squeezeend', () => { inp.squeezePressed = false; });
@@ -355,25 +380,68 @@ const xrInputs = [0, 1].map(i => {
 const mouse = makeInput(2); mouse.kind = 'mouse';
 const allInputs = [...xrInputs, mouse];
 
-const JN = ['wrist', 'thumb-tip', 'index-finger-tip', 'index-finger-phalanx-proximal', 'middle-finger-tip', 'middle-finger-phalanx-proximal',
-  'ring-finger-tip', 'ring-finger-phalanx-proximal', 'pinky-finger-tip', 'pinky-finger-phalanx-proximal', 'middle-finger-metacarpal'];
-function readHand(inp) {
+const FINGERS = ['index', 'middle', 'ring', 'pinky'];
+const JN = ['wrist', 'thumb-tip', 'thumb-phalanx-distal'];
+for (const f of FINGERS) for (const s of ['metacarpal', 'phalanx-proximal', 'phalanx-intermediate', 'phalanx-distal', 'tip']) JN.push(`${f}-finger-${s}`);
+const VA = new THREE.Vector3(), VB = new THREE.Vector3(), VN = new THREE.Vector3();
+// Krümmung eines Fingers: Summe der Knickwinkel (rad). Gestreckt ~0.2-0.6, gekrümmt > 1.8
+function curl(j, f) {
+  const p = ['metacarpal', 'phalanx-proximal', 'phalanx-intermediate', 'phalanx-distal', 'tip'].map(s => j[`${f}-finger-${s}`].position);
+  let s = 0;
+  for (let k = 1; k < 4; k++) { VA.subVectors(p[k], p[k - 1]); VB.subVectors(p[k + 1], p[k]); s += VA.angleTo(VB); }
+  return s;
+}
+function readHand(inp, dt) {
   const j = inp.hand.joints;
-  for (const n of JN) if (!j[n] || !j[n].visible) return false;
+  const ok = JN.every(n => j[n] && j[n].visible);
+  if (!ok) {
+    // Kurze Tracking-Aussetzer überbrücken, damit gehaltene Objekte nicht fallen
+    inp.lost += dt;
+    return inp.hadHand && inp.lost < 0.35;
+  }
+  if (inp.lost > 0.35) { inp.fPinch.reset(); inp.fPoke.reset(); inp.fRayO.reset(); inp.fRayD.reset(); inp.fPalm.reset(); }
+  inp.lost = 0; inp.hadHand = true;
   const wrist = j['wrist'].position, th = j['thumb-tip'].position, ix = j['index-finger-tip'].position;
-  const d = th.distanceTo(ix);
-  inp.pinching = inp.pinching ? d < 0.035 : d < 0.018;
-  inp.pinchPoint.addVectors(th, ix).multiplyScalar(0.5);
-  inp.pinchQuat.copy(j['wrist'].quaternion);
-  inp.poke.copy(ix); inp.hasPoke = true;
-  const ext = f => j[`${f}-finger-tip`].position.distanceTo(wrist) / Math.max(1e-4, j[`${f}-finger-phalanx-proximal`].position.distanceTo(wrist));
-  const ei = ext('index'), em = ext('middle'), er = ext('ring'), ep = ext('pinky');
-  inp.pointing = !inp.pinching && ei > 1.6 && em < 1.35 && er < 1.35;
-  inp.rayO.copy(ix); inp.rayD.subVectors(ix, j['index-finger-phalanx-proximal'].position).normalize();
-  const mc = j['middle-finger-metacarpal'];
-  V1.set(0, -1, 0).applyQuaternion(mc.quaternion);
-  inp.palmDown = !inp.pinching && ei > 1.5 && em > 1.5 && er > 1.45 && ep > 1.4 && V1.y < -0.6;
-  inp.palmPos.copy(mc.position);
+
+  // Kneifen: Abstand minus Gelenkradien (passt sich an Handgröße an), mit Hysterese + Entprellung
+  const gap = th.distanceTo(ix) - (j['thumb-tip'].jointRadius || 0.008) - (j['index-finger-tip'].jointRadius || 0.007);
+  inp.pinchGap = gap;
+  const want = inp.pinching ? gap < 0.028 : gap < 0.008;
+  if (want !== inp.pinching) {
+    if (++inp.pinchCnt >= (want ? 2 : 4)) { inp.pinching = want; inp.pinchCnt = 0; if (want) inp.pinchStartT = T; }
+  } else inp.pinchCnt = 0;
+
+  V1.addVectors(th, ix).multiplyScalar(0.5);
+  inp.pinchPoint.copy(inp.fPinch.filter(V1, dt));
+  inp.pinchQuat.slerp(j['wrist'].quaternion, inp.held ? 0.35 : 1);
+  inp.poke.copy(inp.fPoke.filter(ix, dt)); inp.hasPoke = true;
+
+  const ci = curl(j, 'index'), cm = curl(j, 'middle'), cr = curl(j, 'ring'), cp = curl(j, 'pinky');
+  inp.curls = [ci, cm, cr, cp];
+
+  // Zeigen: Zeigefinger gestreckt, Mittel- und Ringfinger gekrümmt, ein paar Frames stabil
+  const pointNow = !inp.pinching && gap > 0.02 && ci < 0.8 && cm > 1.5 && cr > 1.5;
+  inp.pointCnt = pointNow ? Math.min(inp.pointCnt + 1, 10) : Math.max(inp.pointCnt - 2, 0);
+  inp.pointing = inp.pointing ? inp.pointCnt > 0 : inp.pointCnt >= 5;
+  // Strahl: Mischung aus Fingerrichtung und Handgelenk→Fingerspitze, geglättet
+  VA.subVectors(ix, j['index-finger-phalanx-proximal'].position).normalize();
+  VB.subVectors(ix, wrist).normalize();
+  VA.multiplyScalar(0.6).addScaledVector(VB, 0.4).normalize();
+  inp.rayD.copy(inp.fRayD.filter(VA, dt)).normalize();
+  inp.rayO.copy(inp.fRayO.filter(ix, dt));
+
+  // Handflächen-Normale aus den Knöcheln (unabhängig von Gelenk-Orientierungen)
+  VA.subVectors(j['index-finger-phalanx-proximal'].position, wrist);
+  VB.subVectors(j['pinky-finger-phalanx-proximal'].position, wrist);
+  if (inp.source && inp.source.handedness === 'left') VN.crossVectors(VB, VA); else VN.crossVectors(VA, VB);
+  VN.normalize();
+  const flatNow = !inp.pinching && ci < 0.9 && cm < 0.9 && cr < 1.0 && cp < 1.1 && VN.y < -0.55;
+  inp.palmCnt = flatNow ? Math.min(inp.palmCnt + 1, 10) : Math.max(inp.palmCnt - 2, 0);
+  inp.palmDown = inp.palmDown ? inp.palmCnt > 0 : inp.palmCnt >= 5;
+  V1.copy(j['middle-finger-metacarpal'].position);
+  inp.palmPos.copy(inp.fPalm.filter(V1, dt));
+
+  inp.gesture = inp.pinching ? 'Kneifen' : inp.pointing ? 'Zeigen' : inp.palmDown ? 'Hand flach' : 'offen';
   return true;
 }
 function readController(inp) {
@@ -388,11 +456,11 @@ function readController(inp) {
   inp.palmDown = false;
   return true;
 }
-function readInputs() {
+function readInputs(dt) {
   for (const inp of xrInputs) {
     inp.active = false;
     if (renderer.xr.isPresenting && inp.source) {
-      if (inp.source.hand) { inp.kind = 'hand'; inp.active = readHand(inp); }
+      if (inp.source.hand) { inp.kind = 'hand'; inp.active = readHand(inp, dt); }
       else { inp.kind = inp.source.targetRayMode === 'screen' ? 'screen' : 'controller'; inp.active = readController(inp); }
     }
     if (!inp.active) { inp.pinching = false; inp.pointing = false; inp.palmDown = false; inp.hasPoke = false; }
@@ -407,7 +475,7 @@ function nearestThing(p) {
   for (const t of things) {
     t.root.getWorldPosition(V2);
     const d = V2.distanceTo(p) - t.r * s;
-    if (d < 0.022 && d < bd) { bd = d; best = t; }
+    if (d < 0.028 && d < bd) { bd = d; best = t; }
   }
   return best;
 }
@@ -439,7 +507,7 @@ function grab(inp, t) {
   world.updateMatrixWorld(true);
   M1.compose(inp.pinchPoint, inp.pinchQuat, TMPS.set(1, 1, 1)).invert();
   inp.offset.multiplyMatrices(M1, t.root.matrixWorld);
-  t.prevPos.copy(t.root.position); t.vel.set(0, 0, 0);
+  t.prevPos.copy(t.root.position); t.vel.set(0, 0, 0); t.hist = [];
   if (t.kind === 'creature') tone(900, 1500, 0.15, 'square', 0.04); else tone(520, 700, 0.06, 'triangle', 0.1);
   buzz(inp);
 }
@@ -450,12 +518,23 @@ function followHand(inp, dt) {
   M3.copy(world.matrixWorld).invert();
   M2.premultiply(M3);
   M2.decompose(t.root.position, t.root.quaternion, TMPS);
-  if (dt > 0) { V2.subVectors(t.root.position, t.prevPos).divideScalar(dt); t.vel.lerp(V2, 0.5); }
+  t.root.scale.set(1, 1, 1);
+  // Positionsverlauf für die Wurfgeschwindigkeit
+  t.hist.push({ p: t.root.position.clone(), t: T });
+  while (t.hist.length > 2 && T - t.hist[0].t > 0.12) t.hist.shift();
   t.prevPos.copy(t.root.position);
 }
 function release(inp) {
   const t = inp.held; if (!t) return;
-  t.held = null; inp.held = null; t.vel.clampLength(0, 2.5); t.resting = false;
+  t.held = null; inp.held = null; t.resting = false;
+  // Geschwindigkeit über die letzten ~100 ms statt aus einem einzigen Frame
+  const h = t.hist || [];
+  if (h.length >= 2 && h[h.length - 1].t - h[0].t > 0.02) {
+    const a = h[0], b = h[h.length - 1];
+    t.vel.subVectors(b.p, a.p).divideScalar(b.t - a.t);
+  } else t.vel.set(0, 0, 0);
+  if (t.vel.length() < 0.08) t.vel.set(0, 0, 0);
+  t.vel.clampLength(0, 2.5);
   tone(400, 300, 0.06, 'triangle', 0.06);
 }
 function onPinchStart(inp) {
@@ -475,20 +554,38 @@ function onPinchStart(inp) {
 function onPinchEnd(inp) { release(inp); inp.freePinch = false; inp.rayGrab = false; }
 
 // ---------- Zwei-Hand-Transformation ----------
-const two = { active: false, startDist: 0, startAng: 0, startScale: 1, startRot: 0, local: new THREE.Vector3() };
-function updateTwoHand() {
+const two = { active: false, wait: 0, startDist: 0, startAng: 0, startScale: 1, startRot: 0, local: new THREE.Vector3() };
+const twoLine = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3)), new THREE.LineBasicMaterial({ color: 0xffd166 }));
+twoLine.frustumCulled = false; twoLine.visible = false; scene.add(twoLine);
+function updateTwoHand(dt) {
   const [a, b] = xrInputs;
-  const ok = a.active && b.active && a.pinching && b.pinching && a.freePinch && b.freePinch;
-  if (!ok) { two.active = false; return; }
+  // Nur bewusste Geste: beide Hände kneifen fast gleichzeitig ins Leere, nahe der Welt, und halten kurz
+  const near = p => p.distanceTo(world.position) < 0.45 * Math.max(1, world.scale.x);
+  const ok = a.active && b.active && a.pinching && b.pinching && a.freePinch && b.freePinch &&
+    Math.abs(a.pinchStartT - b.pinchStartT) < 0.4 && near(a.pinchPoint) && near(b.pinchPoint);
+  if (!ok) {
+    if (two.active) { two.active = false; anchorWorld(); tone(450, 300, 0.1, 'sine', 0.08); }
+    two.wait = 0; twoLine.visible = false; return;
+  }
+  const pos = twoLine.geometry.attributes.position;
+  pos.setXYZ(0, a.pinchPoint.x, a.pinchPoint.y, a.pinchPoint.z); pos.setXYZ(1, b.pinchPoint.x, b.pinchPoint.y, b.pinchPoint.z); pos.needsUpdate = true;
+  twoLine.visible = true;
   const mid = V1.addVectors(a.pinchPoint, b.pinchPoint).multiplyScalar(0.5);
   const dist = Math.max(0.02, a.pinchPoint.distanceTo(b.pinchPoint));
   const ang = Math.atan2(b.pinchPoint.x - a.pinchPoint.x, b.pinchPoint.z - a.pinchPoint.z);
   if (!two.active) {
+    two.wait += dt;
+    twoLine.material.color.setHex(0x94a3b8);
+    if (two.wait < 0.25) return;
     Object.assign(two, { active: true, startDist: dist, startAng: ang, startScale: world.scale.x, startRot: world.rotation.y });
     two.local.copy(world.worldToLocal(mid.clone()));
+    twoLine.material.color.setHex(0xffd166);
     tone(300, 450, 0.1, 'sine', 0.08); return;
   }
-  world.scale.setScalar(clamp(two.startScale * dist / two.startDist, 0.4, 4));
+  // Totzone beim Skalieren, damit kleine Handbewegungen nicht zoomen
+  const r = dist / two.startDist, dz = 0.06;
+  const rr = Math.abs(r - 1) < dz ? 1 : (r > 1 ? r - dz : r + dz);
+  world.scale.setScalar(clamp(two.startScale * rr, 0.4, 4));
   world.rotation.y = two.startRot + (ang - two.startAng);
   world.position.set(0, 0, 0); world.updateMatrixWorld(true);
   V2.copy(two.local).applyMatrix4(world.matrixWorld);
@@ -543,19 +640,30 @@ function updateRainInput(dt) {
 
 // ---------- Knöpfe drücken ----------
 function pressButton(b) { b.cool = 0.8; b.push = 1; tone(880, 1320, 0.12, 'triangle', 0.12); b.onPress(); }
+// Knopf löst nur aus, wenn der Finger von oben kommt (erst "scharf" über dem Knopf, dann runter).
+// "Neu platzieren" muss zusätzlich kurz gehalten werden.
 function updateButtons(dt) {
   for (const b of buttons) {
     b.cool -= dt;
-    let touching = false;
+    let touching = false, above = false, who = null;
     for (const inp of xrInputs) {
-      if (!inp.active || !inp.hasPoke) continue;
+      if (!inp.active || !inp.hasPoke || inp.pinching || inp.held) continue;
       V2.copy(inp.poke); world.worldToLocal(V2);
       const dx = V2.x - b.x, dz = V2.z - b.z;
-      if (dx * dx + dz * dz < 0.019 * 0.019 && V2.y > TOP - 0.005 && V2.y < TOP + 0.02) {
-        touching = true;
-        if (!b.pressed && b.cool <= 0) { pressButton(b); buzz(inp); }
-      }
+      if (dx * dx + dz * dz > 0.018 * 0.018) continue;
+      if (V2.y > TOP + 0.02 && V2.y < TOP + 0.08) above = true;
+      if (V2.y > TOP - 0.008 && V2.y < TOP + 0.009) { touching = true; who = inp; }
     }
+    if (above) b.armed = true;
+    if (!touching && !above) b.armed = false;
+    if (touching && b.armed && b.cool <= 0) {
+      if (b.hold > 0) {
+        b.holdT += dt; b.ring.visible = true;
+        b.ring.geometry.dispose();
+        b.ring.geometry = new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, Math.PI * 2 * Math.min(1, b.holdT / b.hold)).rotateX(-Math.PI / 2);
+        if (b.holdT >= b.hold) { pressButton(b); buzz(who); b.armed = false; b.holdT = 0; b.ring.visible = false; b.cool = 1.5; }
+      } else if (!b.pressed) { pressButton(b); buzz(who); b.armed = false; b.cool = 1.2; }
+    } else { b.holdT = 0; b.ring.visible = false; }
     b.pressed = touching;
   }
 }
@@ -585,7 +693,7 @@ function updateInteractions(dt) {
     inp.prevPinch = inp.pinching;
   }
   if (mode !== 'placed') return;
-  updateTwoHand();
+  updateTwoHand(dt);
   for (const inp of xrInputs) updatePointing(inp, dt);
   updateRainInput(dt);
   updateButtons(dt);
@@ -730,45 +838,100 @@ function updateCreatures(dt) {
 
 // ---------- Platzieren ----------
 let hitTestSource = null, isAR = false, placedOnce = false;
-const placeTarget = new THREE.Vector3();
+const placeTarget = new THREE.Vector3(), placeCand = new THREE.Vector3();
+const place = { have: false, stable: 0, jump: 0, yaw: 0, t: 0 };
+function requestInputHitTest(inp) {
+  const s = renderer.xr.getSession();
+  if (!s || !isAR || !inp.source || !s.requestHitTestSource || inp.source.targetRayMode === 'screen') return;
+  s.requestHitTestSource({ space: inp.source.targetRaySpace }).then(h => { inp.hitSource = h; }).catch(() => {});
+}
 function enterPlacing() {
   for (const inp of allInputs) release(inp);
-  two.active = false; mode = 'placing'; placedOnce = false; showHint('placing');
+  two.active = false; mode = 'placing'; placedOnce = false;
+  Object.assign(place, { have: false, stable: 0, jump: 0, t: 0 });
+  try { worldAnchor?.delete?.(); } catch (e) {} worldAnchor = null;
+  showHint('placing');
 }
 function placeWorld() {
+  // Erst platzieren, wenn das Ziel kurz ruhig war (verhindert versehentliches Abstellen)
+  if (place.have ? place.stable < 0.3 : place.t < 0.6) return;
   mode = 'placed'; reticle.visible = false; showHint('help');
+  world.position.copy(placeTarget); world.rotation.y = place.yaw; world.updateMatrixWorld(true);
+  anchorWorld();
   tone(392, 784, 0.25, 'triangle', 0.12);
 }
-function updatePlacing(frame) {
+// XR-Anker: hält die Welt fest im Raum, auch wenn die Quest neu ausrichtet
+function anchorWorld() {
+  const frame = curFrame, ref = renderer.xr.getReferenceSpace();
+  if (!frame || !frame.createAnchor || !ref || !isAR) return;
+  try { worldAnchor?.delete?.(); } catch (e) {} worldAnchor = null;
+  const p = world.position, q = world.quaternion;
+  try {
+    frame.createAnchor(new XRRigidTransform({ x: p.x, y: p.y, z: p.z }, { x: q.x, y: q.y, z: q.z, w: q.w }), ref)
+      .then(a => { if (mode === 'placed' && !two.active) worldAnchor = a; else a.delete?.(); }).catch(() => {});
+  } catch (e) {}
+}
+function followAnchor(frame) {
+  if (!worldAnchor || two.active || !frame) return;
+  if (frame.trackedAnchors && !frame.trackedAnchors.has(worldAnchor)) return;
+  const pose = frame.getPose(worldAnchor.anchorSpace, renderer.xr.getReferenceSpace());
+  if (!pose) return;
+  const t = pose.transform;
+  world.position.set(t.position.x, t.position.y, t.position.z);
+  world.quaternion.set(t.orientation.x, t.orientation.y, t.orientation.z, t.orientation.w);
+  world.updateMatrixWorld(true);
+}
+function hitFrom(frame, source) {
+  const res = frame.getHitTestResults(source);
+  for (const r of res) {
+    const pose = r.getPose(renderer.xr.getReferenceSpace());
+    if (!pose) continue;
+    M1.fromArray(pose.transform.matrix);
+    V3.set(0, 1, 0).transformDirection(M1);
+    if (V3.y > 0.85) return M1; // nur waagrechte Flächen
+  }
+  return null;
+}
+function updatePlacing(frame, dt) {
+  place.t += dt;
   const cam = renderer.xr.getCamera();
   cam.getWorldPosition(V1); cam.getWorldDirection(V2);
-  let have = false;
-  if (hitTestSource && frame) {
-    const res = frame.getHitTestResults(hitTestSource);
-    if (res.length) {
-      const pose = res[0].getPose(renderer.xr.getReferenceSpace());
-      if (pose) {
-        reticle.matrix.fromArray(pose.transform.matrix);
-        V3.set(0, 1, 0).transformDirection(reticle.matrix);
-        if (V3.y > 0.8) { placeTarget.setFromMatrixPosition(reticle.matrix); have = true; }
-      }
-    }
+  let m = null;
+  if (frame) {
+    // Bevorzugt: Strahl aus der Hand bzw. dem Controller, sonst Blickrichtung
+    for (const inp of xrInputs) if (!m && inp.active && inp.hitSource && !inp.pinching) m = hitFrom(frame, inp.hitSource);
+    if (!m && hitTestSource) m = hitFrom(frame, hitTestSource);
   }
-  if (!have) {
+  if (m) {
+    placeCand.setFromMatrixPosition(m);
+    reticle.matrix.copy(m); reticle.visible = true;
+    if (!place.have || placeCand.distanceTo(placeTarget) < 0.12) {
+      placeTarget.lerp(placeCand, place.have ? Math.min(1, dt * 8) : 1);
+      place.stable += dt; place.jump = 0; place.have = true;
+    } else {
+      // Großer Sprung (anderer Untergrund): nur übernehmen, wenn er sich bestätigt
+      place.jump += dt;
+      if (place.jump > 0.3) { placeTarget.copy(placeCand); place.jump = 0; place.stable = 0; }
+    }
+  } else if (!hitTestSource) {
+    reticle.visible = false; place.have = false;
     const tableY = isAR ? V1.y - 0.45 : 0.75;
     let ok = false;
     if (V2.y < -0.1) {
       const t = (tableY - V1.y) / V2.y;
-      if (t > 0.25 && t < 1.6) { placeTarget.copy(V1).addScaledVector(V2, t); ok = true; }
+      if (t > 0.25 && t < 1.6) { placeCand.copy(V1).addScaledVector(V2, t); ok = true; }
     }
-    if (!ok) {
-      const h = Math.hypot(V2.x, V2.z) || 1;
-      placeTarget.set(V1.x + V2.x / h * 0.6, tableY, V1.z + V2.z / h * 0.6);
-    }
+    if (!ok) { const h = Math.hypot(V2.x, V2.z) || 1; placeCand.set(V1.x + V2.x / h * 0.6, tableY, V1.z + V2.z / h * 0.6); }
+    placeTarget.lerp(placeCand, placedOnce ? Math.min(1, dt * 5) : 1);
+  } else {
+    // Hit-Test vorhanden, aber gerade kein Treffer: Welt bleibt stehen
+    place.stable = Math.max(0, place.stable - dt);
+    reticle.visible = false;
+    if (!place.have) { const h = Math.hypot(V2.x, V2.z) || 1; placeTarget.set(V1.x + V2.x / h * 0.6, V1.y - 0.45, V1.z + V2.z / h * 0.6); }
   }
-  reticle.visible = have;
-  if (!placedOnce) { world.position.copy(placeTarget); placedOnce = true; } else world.position.lerp(placeTarget, 0.35);
-  world.rotation.y = Math.atan2(V1.x - world.position.x, V1.z - world.position.z);
+  const yaw = Math.atan2(V1.x - placeTarget.x, V1.z - placeTarget.z);
+  place.yaw = placedOnce ? lerpAngle(place.yaw, yaw, Math.min(1, dt * 3)) : yaw;
+  world.position.copy(placeTarget); world.rotation.y = place.yaw; placedOnce = true;
   world.updateMatrixWorld(true);
 }
 
@@ -795,6 +958,20 @@ function updateFx(dt) {
     } else { v.thumb.visible = v.index.visible = false; }
     if (mode !== 'placed' && inp.kind === 'hand') { v.ray.visible = false; v.aim.visible = false; }
   }
+  // Debug-Anzeige über jeder Hand: erkannte Geste, Kneif-Abstand, Fingerkrümmung
+  for (const inp of xrInputs) {
+    const d = inp.vis.dbg;
+    const show = debugOn && inp.active && inp.kind === 'hand';
+    d.visible = show;
+    if (!show) continue;
+    const c = (inp.curls || []).map(x => x.toFixed(1)).join(' ');
+    const txt = `${inp.source?.handedness === 'left' ? 'L' : 'R'}: ${inp.gesture}  |  ${Math.round(inp.pinchGap * 1000)} mm  |  ${c}`;
+    if (txt !== inp.vis.dbgText && T - (inp.vis.dbgT || 0) > 0.1) { inp.vis.dbgText = txt; inp.vis.dbgT = T; d.userData.draw([txt]); }
+    d.position.copy(inp.hand.joints['wrist'].position).add(V2.set(0, 0.09, 0));
+    renderer.xr.getCamera().getWorldPosition(camPos);
+    d.lookAt(camPos);
+  }
+  if (mode !== 'placed') twoLine.visible = false;
   // Regen
   rain.vis += ((rain.on ? 1 : 0) - rain.vis) * Math.min(1, dt * 4);
   cloud.visible = rain.vis > 0.02;
@@ -849,7 +1026,7 @@ const st = $('status');
 async function startXR(xrMode) {
   initAudio();
   const opts = xrMode === 'immersive-ar'
-    ? { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'hit-test', 'plane-detection'] }
+    ? { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'hit-test', 'anchors', 'plane-detection'] }
     : { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] };
   try {
     const session = await navigator.xr.requestSession(xrMode, opts);
@@ -869,11 +1046,16 @@ renderer.xr.addEventListener('sessionstart', () => {
     session.requestReferenceSpace('viewer')
       .then(vs => session.requestHitTestSource({ space: vs }))
       .then(s => { hitTestSource = s; }).catch(() => {});
+    xrInputs.forEach(requestInputHitTest);
   }
+  // Wenn die Quest den Raum neu ausrichtet und kein Anker da ist: neu platzieren lassen
+  const ref = renderer.xr.getReferenceSpace();
+  ref?.addEventListener?.('reset', () => { if (mode === 'placed' && !worldAnchor) enterPlacing(); });
   enterPlacing();
 });
 renderer.xr.addEventListener('sessionend', () => {
-  hitTestSource = null; isAR = false;
+  hitTestSource = null; isAR = false; worldAnchor = null;
+  xrInputs.forEach(inp => { inp.hitSource = null; inp.hadHand = false; });
   env.visible = true; scene.background = BG;
   $('ui').style.display = '';
   for (const inp of allInputs) release(inp);
@@ -948,9 +1130,11 @@ const clock = new THREE.Clock();
 renderer.setAnimationLoop((time, frame) => {
   const dt = Math.min(clock.getDelta(), 0.05);
   T += dt;
+  curFrame = frame || null;
+  if (mode === 'placed') followAnchor(frame);
   world.updateMatrixWorld(true);
-  readInputs();
-  if (mode === 'placing') updatePlacing(frame);
+  readInputs(dt);
+  if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
   if (mode === 'placed') { updateThings(dt); updateCreatures(dt); }
   updateFx(dt);
