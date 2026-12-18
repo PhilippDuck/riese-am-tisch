@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Riese am Tisch – WebXR-Demo</title>
+<meta name="claude:search" content="WebXR-Demo für VR-Headsets wie die Meta Quest: Eine kleine Spielwelt wird per AR auf den echten Tisch gestellt. Mit Handtracking greift und wirft man Bauklötze, setzt per Zeigegeste Ziele für kleine Figuren und lässt mit der flachen Hand eine Regenwolke erscheinen. Am PC gibt es eine Vorschau mit Maussteuerung.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#16202c;color:#eef2f6;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;padding:14px;pointer-events:none}
+#panel{pointer-events:auto;background:rgba(14,20,28,.9);border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:16px 18px;width:100%;max-width:540px;backdrop-filter:blur(8px)}
+h1{font-size:19px;margin:0 0 4px;color:#ffd166}
+p{margin:4px 0;color:#c3ccd6}
+.row{display:flex;gap:8px;margin:12px 0 6px;flex-wrap:wrap}
+button,.btn{font:inherit;font-weight:650;border:0;border-radius:10px;padding:11px 16px;min-height:44px;cursor:pointer;background:#3b82f6;color:#fff;text-decoration:none;display:inline-flex;align-items:center}
+button.sec,.btn.sec{background:#2b3542;color:#eef2f6}
+button:disabled{opacity:.35;cursor:default}
+button:focus-visible,.btn:focus-visible{outline:3px solid #ffd166;outline-offset:2px}
+#status{font-size:13px;color:#ffd166;min-height:1.2em}
+details{margin-top:6px}summary{cursor:pointer;color:#eef2f6;font-weight:600}
+ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
+#hide{position:absolute;top:10px;right:12px;background:none;min-height:auto;padding:4px 8px;color:#8b97a5}
+#panel{position:relative}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div id="ui"><div id="panel">
+  <button id="hide" class="sec" aria-label="Panel ausblenden">✕</button>
+  <h1>Riese am Tisch</h1>
+  <p>Eine kleine Welt für deinen echten Tisch. Greif mit den Händen hinein, setz Ziele für die Wuschel und lass es regnen.</p>
+  <div class="row">
+    <button id="btnAR" disabled>AR starten</button>
+    <button id="btnVR" class="sec" disabled>VR starten</button>
+  </div>
+  <p id="status">Prüfe WebXR …</p>
+  <details>
+    <summary>Steuerung</summary>
+    <ul>
+      <li><b>Kneifen</b> (Daumen + Zeigefinger): Welt platzieren, Klötze, Steine und Wuschel greifen und werfen</li>
+      <li><b>Zeigen und kurz halten</b> auf die Wiese: Ziel setzen, die Wuschel laufen hin</li>
+      <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
+      <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
+      <li><b>Knöpfe vorne antippen</b>: Neu platzieren, Mehr!, Aufräumen</li>
+      <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
+      <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Ziel, Taste R halten = Regen</li>
+    </ul>
+  </details>
+</div></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+{
+// ---------- Konstanten & Helfer ----------
+const R = 0.22, RS = R * 0.93, TOP = 0.035, G = 3.2;
+const UP = new THREE.Vector3(0, 1, 0);
+const V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3(), V4 = new THREE.Vector3(), V5 = new THREE.Vector3();
+const Q1 = new THREE.Quaternion(), Q2 = new THREE.Quaternion();
+const M1 = new THREE.Matrix4(), M2 = new THREE.Matrix4(), M3 = new THREE.Matrix4();
+const E1 = new THREE.Euler(0, 0, 0, 'YXZ');
+const TMPS = new THREE.Vector3();
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = THREE.MathUtils.clamp;
+const lerpAngle = (a, b, t) => { const d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * t; };
+const $ = id => document.getElementById(id);
+let inIframe = true; try { inIframe = window.self !== window.top; } catch (e) {}
+
+// ---------- Renderer / Szene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const BG = new THREE.Color(0x1b2633);
+scene.background = BG;
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.01, 50);
+camera.position.set(0, 1.13, 0.62);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.8, 0); controls.enableDamping = true; controls.update();
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+scene.add(new THREE.HemisphereLight(0xfff8ee, 0x40506a, 1.7));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(0.6, 2, 0.9); scene.add(sun);
+
+const mat = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: .85, flatShading: true, ...o });
+
+// Umgebung (nur VR / Desktop)
+const env = new THREE.Group(); scene.add(env);
+const floorM = new THREE.Mesh(new THREE.CircleGeometry(6, 48), mat(0x2a3544, { flatShading: false, roughness: 1 }));
+floorM.rotation.x = -Math.PI / 2; env.add(floorM);
+const grid = new THREE.GridHelper(12, 48, 0x3d4a5c, 0x323e4e); grid.position.y = 0.001; env.add(grid);
+const tableGeo = new THREE.BoxGeometry(0.9, 1, 0.7); tableGeo.translate(0, 0.5, 0);
+const table = new THREE.Mesh(tableGeo, mat(0x86613f, { flatShading: false, roughness: .7 }));
+env.add(table);
+
+// ---------- Diorama ----------
+const world = new THREE.Group(); scene.add(world);
+world.position.set(0, 0.75, 0);
+
+const base = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 0.92, TOP - 0.006, 9), mat(0x8a6240));
+base.position.y = (TOP - 0.006) / 2; world.add(base);
+const grass = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.006, 9), mat(0x6fbf5a));
+grass.position.y = TOP - 0.003; world.add(grass);
+const platformMeshes = [base, grass];
+
+const obstacles = [];
+const pond = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4cc9f0, roughness: .15, metalness: .1 }));
+pond.position.set(0.07, TOP + 0.0008, -0.06); world.add(pond); platformMeshes.push(pond);
+obstacles.push({ x: 0.07, z: -0.06, r: 0.045 });
+
+function makeTree(s) {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.005, 0.028, 6), mat(0x7a4b2a)); trunk.position.y = 0.014;
+  const c1 = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.045, 7), mat(0x2f8f4e)); c1.position.y = 0.045;
+  const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.035, 7), mat(0x3aa85c)); c2.position.y = 0.068;
+  g.add(trunk, c1, c2); g.scale.setScalar(s); return g;
+}
+for (const [x, z] of [[-0.12, -0.10], [-0.155, 0.03], [0.145, 0.075], [-0.04, -0.165], [0.165, -0.05], [-0.09, 0.13]]) {
+  const t = makeTree(rand(0.85, 1.2)); t.position.set(x, TOP, z); t.rotation.y = rand(0, 6); world.add(t);
+  obstacles.push({ x, z, r: 0.016 });
+}
+
+function randomSpot(maxR = R * 0.72, clear = 0.014) {
+  for (let k = 0; k < 40; k++) {
+    const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * maxR;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (obstacles.every(o => (x - o.x) ** 2 + (z - o.z) ** 2 > (o.r + clear) ** 2)) return { x, z };
+  }
+  return { x: 0, z: 0 };
+}
+// Blumen
+const flowerCols = [0xffffff, 0xffd166, 0xff8fab, 0xcdb4db];
+const flowerGeo = new THREE.SphereGeometry(0.003, 6, 4);
+for (let i = 0; i < 26; i++) {
+  const s = randomSpot(R * 0.88, 0.006);
+  const f = new THREE.Mesh(flowerGeo, mat(flowerCols[i % 4])); f.position.set(s.x, TOP + 0.002, s.z); world.add(f);
+}
+
+// ---------- Text-Flächen ----------
+function textPlane(w, h, px = 1024) {
+  const cw = px, ch = Math.max(32, Math.round(px * h / w));
+  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  const ctx = cv.getContext('2d');
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+  mesh.renderOrder = 10;
+  mesh.userData.draw = (lines) => {
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = 'rgba(14,20,28,0.84)';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(0, 0, cw, ch, Math.min(ch * 0.3, 44)); else ctx.rect(0, 0, cw, ch);
+    ctx.fill();
+    const n = lines.length, padY = ch * (n > 1 ? 0.07 : 0.1), lineH = (ch - 2 * padY) / n, base = lineH * 0.6;
+    const sizeOf = i => base * (i === 0 && n > 1 ? 1.2 : 1);
+    let fit = 1;
+    lines.forEach((l, i) => { ctx.font = `700 ${sizeOf(i)}px system-ui, sans-serif`; fit = Math.min(fit, cw * 0.9 / ctx.measureText(l).width); });
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    lines.forEach((l, i) => {
+      const title = i === 0 && n > 1;
+      ctx.font = `${title ? 750 : 550} ${sizeOf(i) * fit}px system-ui, sans-serif`;
+      ctx.fillStyle = title ? '#ffd166' : '#eef2f6';
+      ctx.fillText(l, cw / 2, padY + lineH * (i + 0.5));
+    });
+    tex.needsUpdate = true;
+  };
+  return mesh;
+}
+
+// ---------- Knöpfe ----------
+const buttons = [];
+function makeButton(x, color, text, onPress) {
+  const z = R + 0.03;
+  const g = new THREE.Group(); g.position.set(x, 0, z); world.add(g);
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, TOP, 10), mat(0x6b4f36)); ped.position.y = TOP / 2;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
+  cap.position.y = TOP + 0.005;
+  const lbl = textPlane(0.07, 0.017, 512); lbl.userData.draw([text]); lbl.position.set(0, TOP + 0.03, 0); lbl.rotation.x = -0.35;
+  g.add(ped, cap, lbl);
+  const b = { cap, x, z, onPress, pressed: false, cool: 0, push: 0 };
+  cap.userData.button = b; buttons.push(b); return b;
+}
+
+// ---------- Dynamische Objekte ----------
+const things = [], creatures = [];
+function addThing(root, o) {
+  const t = Object.assign({ root, vel: new THREE.Vector3(), prevPos: new THREE.Vector3(), held: null, resting: false, onFloor: false, respawnT: 0, hl: -1 }, o);
+  root.userData.thing = t; world.add(root); things.push(t);
+  dropIn(t, true); return t;
+}
+const blockCols = [0xef476f, 0xffd166, 0x06d6a0, 0x118ab2, 0xf4a261, 0x9b5de5];
+function makeBlock(kind, color) {
+  let geo, hx, hy, hz;
+  if (kind === 'cube') { geo = new THREE.BoxGeometry(0.03, 0.03, 0.03); hx = hy = hz = 0.015; }
+  else if (kind === 'plank') { geo = new THREE.BoxGeometry(0.095, 0.012, 0.026); hx = 0.0475; hy = 0.006; hz = 0.013; }
+  else if (kind === 'pillar') { geo = new THREE.CylinderGeometry(0.012, 0.012, 0.045, 8); hx = hz = 0.012; hy = 0.0225; }
+  else { geo = new THREE.ConeGeometry(0.024, 0.03, 4); geo.rotateY(Math.PI / 4); hx = hz = 0.017; hy = 0.015; }
+  const m = new THREE.Mesh(geo, mat(color));
+  const root = new THREE.Group(); root.add(m);
+  return addThing(root, { kind: 'block', mats: [m.material], hx, hy, hz, r: Math.max(hx, hz) });
+}
+function makeRock() {
+  const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.018, 0), mat(0x8d939b));
+  m.scale.set(1, 0.7, 1.1);
+  const root = new THREE.Group(); root.add(m);
+  return addThing(root, { kind: 'rock', mats: [m.material], hx: 0.018, hy: 0.0126, hz: 0.02, r: 0.02 });
+}
+const creatureCols = [0xff8fab, 0x8ecae6, 0xffd166, 0xb8f2a0, 0xcdb4db, 0xffa94d];
+const WETC = new THREE.Color(0x5aa9ff);
+const eyeGeo = new THREE.SphereGeometry(0.0032, 10, 8), pupilGeo = new THREE.SphereGeometry(0.0017, 8, 6);
+const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .3 }), pupilMat = new THREE.MeshBasicMaterial({ color: 0x15151a });
+function makeCreature(color) {
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const bm = mat(color, { flatShading: false, roughness: .55 });
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.012, 16, 12), bm); ball.scale.set(1, 0.92, 1); body.add(ball);
+  const eyes = new THREE.Group(); body.add(eyes);
+  for (const s of [-1, 1]) {
+    const e = new THREE.Mesh(eyeGeo, eyeMat); e.position.set(s * 0.0045, 0.003, 0.0098);
+    const p = new THREE.Mesh(pupilGeo, pupilMat); p.position.set(0, 0, 0.0024); e.add(p); eyes.add(e);
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 6), mat(0x3a3340)); foot.scale.set(1, 0.6, 1.3); foot.position.set(s * 0.0055, -0.0102, 0.002); body.add(foot);
+  }
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.0007, 0.0007, 0.008, 5), mat(0x3a3340)); stem.position.y = 0.014;
+  const bob = new THREE.Mesh(new THREE.SphereGeometry(0.0022, 8, 6), mat(color)); bob.position.y = 0.0185;
+  body.add(stem, bob);
+  const c = addThing(root, {
+    kind: 'creature', mats: [bm], bm, body, eyes, baseColor: new THREE.Color(color), wet: 0,
+    hx: 0.012, hy: 0.011, hz: 0.012, r: 0.012, slot: creatures.length * 2.39996,
+    ai: { tx: 0, tz: 0, retarget: 0, pause: 0, phase: rand(0, 10), blink: rand(1, 4) }
+  });
+  creatures.push(c); return c;
+}
+function dropIn(t, quiet) {
+  const s = randomSpot();
+  t.root.position.set(s.x, TOP + rand(0.08, 0.2), s.z);
+  t.root.quaternion.setFromAxisAngle(UP, rand(0, Math.PI * 2));
+  t.vel.set(0, 0, 0); t.resting = false; t.onFloor = false;
+  if (!quiet) tone(500, 900, 0.08, 'sine', 0.06);
+}
+['cube', 'cube', 'cube', 'cube', 'plank', 'plank', 'plank', 'pillar', 'pillar', 'roof'].forEach((k, i) => makeBlock(k, blockCols[i % blockCols.length]));
+for (let i = 0; i < 4; i++) makeRock();
+for (let i = 0; i < 6; i++) makeCreature(creatureCols[i]);
+
+// ---------- Effekte: Ziel, Regen ----------
+const beacon = { active: false, t: 0, pos: new THREE.Vector3() };
+const beaconG = new THREE.Group(); beaconG.visible = false; world.add(beaconG);
+const bRing = new THREE.Mesh(new THREE.RingGeometry(0.014, 0.019, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true }));
+bRing.position.y = 0.001;
+const bBeamGeo = new THREE.CylinderGeometry(0.0025, 0.0025, 0.14, 8); bBeamGeo.translate(0, 0.07, 0);
+const bBeam = new THREE.Mesh(bBeamGeo, new THREE.MeshBasicMaterial({ color: 0xffe8a3, transparent: true, opacity: .5, blending: THREE.AdditiveBlending, depthWrite: false }));
+const bStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.008), new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xffb703, emissiveIntensity: .8, transparent: true }));
+bStar.position.y = 0.15;
+beaconG.add(bRing, bBeam, bStar);
+function setBeacon(p) {
+  beacon.active = true; beacon.t = 9; beacon.pos.copy(p); beaconG.position.copy(p); beaconG.visible = true;
+  [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, f, 0.16, 'triangle', 0.1), i * 70));
+}
+
+const rain = { hold: 0, vis: 0, on: false, x: 0, y: TOP + 0.18, z: 0 };
+const cloud = new THREE.Group(); cloud.visible = false; world.add(cloud);
+const cloudGeo = new THREE.SphereGeometry(1, 10, 8);
+[[0, 0, 0, 0.028, 0xe3e8ef], [0.03, -0.004, 0.006, 0.02, 0xd5dbe4], [-0.03, -0.004, -0.004, 0.022, 0xd5dbe4], [0.008, 0.012, -0.008, 0.02, 0xeef2f6], [-0.012, -0.012, 0.012, 0.02, 0x9aa3b2], [0.016, -0.013, -0.012, 0.018, 0x9aa3b2]]
+  .forEach(([x, y, z, r, c]) => { const m = new THREE.Mesh(cloudGeo, mat(c)); m.position.set(x, y, z); m.scale.set(r, r * 0.8, r); cloud.add(m); });
+const DROPS = 140;
+const dropMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(0.0012, 0.011, 0.0012), new THREE.MeshBasicMaterial({ color: 0xa5d8ff, transparent: true, opacity: .85 }), DROPS);
+dropMesh.frustumCulled = false; world.add(dropMesh);
+const dpx = new Float32Array(DROPS), dpy = new Float32Array(DROPS).fill(-99), dpz = new Float32Array(DROPS);
+const dummy = new THREE.Object3D();
+
+// ---------- Knöpfe anlegen ----------
+let mode = 'placed';
+makeButton(-0.07, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); else things.forEach(t => dropIn(t, true)); });
+makeButton(0, 0xffd166, 'Mehr!', () => {
+  for (let i = 0; i < 2; i++) if (creatures.length < 16) makeCreature(creatureCols[creatures.length % creatureCols.length]);
+  const kinds = ['cube', 'plank', 'pillar', 'roof'];
+  for (let i = 0; i < 2; i++) if (things.length - creatures.length < 30) makeBlock(kinds[Math.floor(Math.random() * 4)], blockCols[Math.floor(Math.random() * 6)]);
+});
+makeButton(0.07, 0xff8fab, 'Aufräumen', () => things.forEach(t => { if (t.held) { t.held.held = null; t.held = null; } dropIn(t, true); }));
+
+// ---------- Hinweis-Tafel, Fadenkreuz ----------
+const hint = textPlane(0.42, 0.17, 1024); hint.visible = false; scene.add(hint);
+let hintT = 0;
+function showHint(kind) {
+  if (kind === 'placing') { hint.userData.draw(['Welt platzieren', 'Schau auf eine Tischfläche', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Controller: Trigger']); hintT = Infinity; }
+  else { hint.userData.draw(['Riese am Tisch', 'Kneifen: Klötze, Steine und Wuschel greifen und werfen', 'Zeigen und kurz halten: Ziel für die Wuschel', 'Flache Hand über der Welt: Regenwolke', 'Beide Hände ins Leere kneifen: drehen, zoomen, schieben', 'Knöpfe vorne antippen']); hintT = 30; }
+}
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.085, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85 }));
+reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
+
+// ---------- Audio ----------
+let ac = null, rainGain = null;
+function initAudio() {
+  if (ac) { if (ac.state === 'suspended') ac.resume().catch(() => {}); return; }
+  try {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    const buf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+    const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1700;
+    rainGain = ac.createGain(); rainGain.gain.value = 0;
+    src.connect(f).connect(rainGain).connect(ac.destination); src.start();
+  } catch (e) { ac = null; }
+}
+function tone(f0, f1, dur, type = 'sine', vol = 0.12) {
+  if (!ac) return;
+  const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+
+// ---------- Eingaben ----------
+function makeInput(i) {
+  const tipMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .8 });
+  const sph = () => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 12, 8), tipMat); m.visible = false; scene.add(m); return m; };
+  const lineGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, -1], 3));
+  const ray = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: .8 }));
+  ray.frustumCulled = false; ray.visible = false; scene.add(ray);
+  const aim = new THREE.Group(); aim.visible = false; scene.add(aim);
+  aim.add(new THREE.Mesh(new THREE.RingGeometry(0.013, 0.017, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x67e8f9 })));
+  const aimFill = new THREE.Mesh(new THREE.CircleGeometry(0.012, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: .6 }));
+  aim.add(aimFill);
+  return {
+    i, kind: 'none', active: false, source: null, selectPressed: false, squeezePressed: false,
+    pinching: false, prevPinch: false, pinchPoint: new THREE.Vector3(), pinchQuat: new THREE.Quaternion(),
+    poke: new THREE.Vector3(), hasPoke: false, pointing: false, rayO: new THREE.Vector3(), rayD: new THREE.Vector3(0, 0, -1),
+    palmDown: false, palmPos: new THREE.Vector3(), held: null, offset: new THREE.Matrix4(), freePinch: false,
+    rayGrab: false, rayGrabDist: 0, aimT: 0, aimFired: false, aimLast: new THREE.Vector3(), forced: null, hoverThing: null,
+    vis: { tipMat, thumb: sph(), index: sph(), ray, aim, aimFill }
+  };
+}
+const handFactory = new XRHandModelFactory();
+const handModels = [];
+const xrInputs = [0, 1].map(i => {
+  const inp = makeInput(i);
+  inp.controller = renderer.xr.getController(i); scene.add(inp.controller);
+  inp.hand = renderer.xr.getHand(i); scene.add(inp.hand);
+  const hm = handFactory.createHandModel(inp.hand, 'spheres'); inp.hand.add(hm); handModels.push(hm);
+  const c = inp.controller;
+  c.addEventListener('connected', e => { inp.source = e.data; });
+  c.addEventListener('disconnected', () => { inp.source = null; inp.selectPressed = false; inp.squeezePressed = false; });
+  c.addEventListener('selectstart', () => { inp.selectPressed = true; });
+  c.addEventListener('selectend', () => { inp.selectPressed = false; });
+  c.addEventListener('squeezestart', () => { inp.squeezePressed = true; });
+  c.addEventListener('squeezeend', () => { inp.squeezePressed = false; });
+  return inp;
+});
+const mouse = makeInput(2); mouse.kind = 'mouse';
+const allInputs = [...xrInputs, mouse];
+
+const JN = ['wrist', 'thumb-tip', 'index-finger-tip', 'index-finger-phalanx-proximal', 'middle-finger-tip', 'middle-finger-phalanx-proximal',
+  'ring-finger-tip', 'ring-finger-phalanx-proximal', 'pinky-finger-tip', 'pinky-finger-phalanx-proximal', 'middle-finger-metacarpal'];
+function readHand(inp) {
+  const j = inp.hand.joints;
+  for (const n of JN) if (!j[n] || !j[n].visible) return false;
+  const wrist = j['wrist'].position, th = j['thumb-tip'].position, ix = j['index-finger-tip'].position;
+  const d = th.distanceTo(ix);
+  inp.pinching = inp.pinching ? d < 0.035 : d < 0.018;
+  inp.pinchPoint.addVectors(th, ix).multiplyScalar(0.5);
+  inp.pinchQuat.copy(j['wrist'].quaternion);
+  inp.poke.copy(ix); inp.hasPoke = true;
+  const ext = f => j[`${f}-finger-tip`].position.distanceTo(wrist) / Math.max(1e-4, j[`${f}-finger-phalanx-proximal`].position.distanceTo(wrist));
+  const ei = ext('index'), em = ext('middle'), er = ext('ring'), ep = ext('pinky');
+  inp.pointing = !inp.pinching && ei > 1.6 && em < 1.35 && er < 1.35;
+  inp.rayO.copy(ix); inp.rayD.subVectors(ix, j['index-finger-phalanx-proximal'].position).normalize();
+  const mc = j['middle-finger-metacarpal'];
+  V1.set(0, -1, 0).applyQuaternion(mc.quaternion);
+  inp.palmDown = !inp.pinching && ei > 1.5 && em > 1.5 && er > 1.45 && ep > 1.4 && V1.y < -0.6;
+  inp.palmPos.copy(mc.position);
+  return true;
+}
+function readController(inp) {
+  const c = inp.controller, screen = inp.kind === 'screen';
+  inp.pinching = inp.selectPressed;
+  inp.rayO.copy(c.position); inp.rayD.set(0, 0, -1).applyQuaternion(c.quaternion);
+  inp.pinchQuat.copy(c.quaternion);
+  if (inp.rayGrab) inp.pinchPoint.copy(inp.rayO).addScaledVector(inp.rayD, inp.rayGrabDist);
+  else inp.pinchPoint.copy(inp.rayO).addScaledVector(inp.rayD, screen ? 0 : 0.03);
+  inp.hasPoke = !screen; inp.poke.copy(c.position).addScaledVector(inp.rayD, 0.03);
+  inp.pointing = !screen && inp.squeezePressed;
+  inp.palmDown = false;
+  return true;
+}
+function readInputs() {
+  for (const inp of xrInputs) {
+    inp.active = false;
+    if (renderer.xr.isPresenting && inp.source) {
+      if (inp.source.hand) { inp.kind = 'hand'; inp.active = readHand(inp); }
+      else { inp.kind = inp.source.targetRayMode === 'screen' ? 'screen' : 'controller'; inp.active = readController(inp); }
+    }
+    if (!inp.active) { inp.pinching = false; inp.pointing = false; inp.palmDown = false; inp.hasPoke = false; }
+  }
+  mouse.active = !renderer.xr.isPresenting;
+}
+
+// ---------- Raycasts / Suche ----------
+const raycaster = new THREE.Raycaster();
+function nearestThing(p) {
+  let best = null, bd = Infinity; const s = world.scale.x;
+  for (const t of things) {
+    t.root.getWorldPosition(V2);
+    const d = V2.distanceTo(p) - t.r * s;
+    if (d < 0.022 && d < bd) { bd = d; best = t; }
+  }
+  return best;
+}
+function raycastThing(o, d) {
+  raycaster.set(o, d); raycaster.far = 5;
+  const hits = raycaster.intersectObjects(things.map(t => t.root), true);
+  for (const h of hits) {
+    let ob = h.object;
+    while (ob && !ob.userData.thing) ob = ob.parent;
+    if (ob) return { thing: ob.userData.thing, distance: h.distance, point: h.point.clone() };
+  }
+  return null;
+}
+function rayToPlatform(o, d) {
+  M3.copy(world.matrixWorld).invert();
+  const lo = V4.copy(o).applyMatrix4(M3), ld = V5.copy(d).transformDirection(M3);
+  if (ld.y > -0.02) return null;
+  const t = (TOP - lo.y) / ld.y; if (t < 0) return null;
+  const x = lo.x + ld.x * t, z = lo.z + ld.z * t;
+  if (x * x + z * z > RS * RS) return null;
+  return new THREE.Vector3(x, TOP, z);
+}
+
+// ---------- Greifen ----------
+function buzz(inp, s = 0.4, ms = 25) { try { inp.source?.gamepad?.hapticActuators?.[0]?.pulse?.(s, ms); } catch (e) {} }
+function grab(inp, t) {
+  if (t.held && t.held !== inp) t.held.held = null;
+  t.held = inp; inp.held = t; t.resting = false; t.onFloor = false;
+  world.updateMatrixWorld(true);
+  M1.compose(inp.pinchPoint, inp.pinchQuat, TMPS.set(1, 1, 1)).invert();
+  inp.offset.multiplyMatrices(M1, t.root.matrixWorld);
+  t.prevPos.copy(t.root.position); t.vel.set(0, 0, 0);
+  if (t.kind === 'creature') tone(900, 1500, 0.15, 'square', 0.04); else tone(520, 700, 0.06, 'triangle', 0.1);
+  buzz(inp);
+}
+function followHand(inp, dt) {
+  const t = inp.held;
+  M1.compose(inp.pinchPoint, inp.pinchQuat, TMPS.set(1, 1, 1));
+  M2.multiplyMatrices(M1, inp.offset);
+  M3.copy(world.matrixWorld).invert();
+  M2.premultiply(M3);
+  M2.decompose(t.root.position, t.root.quaternion, TMPS);
+  if (dt > 0) { V2.subVectors(t.root.position, t.prevPos).divideScalar(dt); t.vel.lerp(V2, 0.5); }
+  t.prevPos.copy(t.root.position);
+}
+function release(inp) {
+  const t = inp.held; if (!t) return;
+  t.held = null; inp.held = null; t.vel.clampLength(0, 2.5); t.resting = false;
+  tone(400, 300, 0.06, 'triangle', 0.06);
+}
+function onPinchStart(inp) {
+  initAudio();
+  inp.freePinch = false; inp.rayGrab = false;
+  if (mode === 'placing') { if (inp.kind !== 'mouse') placeWorld(); return; }
+  let t = inp.forced; inp.forced = null;
+  if (!t && (inp.kind === 'hand' || inp.kind === 'controller')) t = nearestThing(inp.pinchPoint);
+  if (!t && (inp.kind === 'controller' || inp.kind === 'screen')) {
+    const h = raycastThing(inp.rayO, inp.rayD);
+    if (h) { t = h.thing; inp.rayGrab = true; inp.rayGrabDist = h.distance; inp.pinchPoint.copy(h.point); }
+  }
+  if (t) { grab(inp, t); return; }
+  if (inp.kind === 'screen') { const p = rayToPlatform(inp.rayO, inp.rayD); if (p) { setBeacon(p); return; } }
+  inp.freePinch = true;
+}
+function onPinchEnd(inp) { release(inp); inp.freePinch = false; inp.rayGrab = false; }
+
+// ---------- Zwei-Hand-Transformation ----------
+const two = { active: false, startDist: 0, startAng: 0, startScale: 1, startRot: 0, local: new THREE.Vector3() };
+function updateTwoHand() {
+  const [a, b] = xrInputs;
+  const ok = a.active && b.active && a.pinching && b.pinching && a.freePinch && b.freePinch;
+  if (!ok) { two.active = false; return; }
+  const mid = V1.addVectors(a.pinchPoint, b.pinchPoint).multiplyScalar(0.5);
+  const dist = Math.max(0.02, a.pinchPoint.distanceTo(b.pinchPoint));
+  const ang = Math.atan2(b.pinchPoint.x - a.pinchPoint.x, b.pinchPoint.z - a.pinchPoint.z);
+  if (!two.active) {
+    Object.assign(two, { active: true, startDist: dist, startAng: ang, startScale: world.scale.x, startRot: world.rotation.y });
+    two.local.copy(world.worldToLocal(mid.clone()));
+    tone(300, 450, 0.1, 'sine', 0.08); return;
+  }
+  world.scale.setScalar(clamp(two.startScale * dist / two.startDist, 0.4, 4));
+  world.rotation.y = two.startRot + (ang - two.startAng);
+  world.position.set(0, 0, 0); world.updateMatrixWorld(true);
+  V2.copy(two.local).applyMatrix4(world.matrixWorld);
+  world.position.copy(mid).sub(V2);
+  world.updateMatrixWorld(true);
+}
+
+// ---------- Zeigen ----------
+function updatePointing(inp, dt) {
+  const v = inp.vis;
+  if (!inp.active || !inp.pointing || inp.held) { inp.aimT = 0; inp.aimFired = false; v.aim.visible = false; v.ray.visible = false; return; }
+  const p = rayToPlatform(inp.rayO, inp.rayD);
+  const pos = v.ray.geometry.attributes.position;
+  pos.setXYZ(0, inp.rayO.x, inp.rayO.y, inp.rayO.z);
+  v.ray.visible = true;
+  if (p) {
+    if (p.distanceTo(inp.aimLast) > 0.025) { inp.aimT = 0; inp.aimFired = false; inp.aimLast.copy(p); }
+    inp.aimT += dt;
+    V2.copy(p); V2.y += 0.001; world.localToWorld(V2);
+    pos.setXYZ(1, V2.x, V2.y, V2.z);
+    v.aim.visible = true; v.aim.position.copy(V2); v.aim.scale.setScalar(world.scale.x);
+    const prog = Math.min(1, inp.aimT / 0.6);
+    v.aimFill.scale.setScalar(Math.max(0.01, prog));
+    if (prog >= 1 && !inp.aimFired) { inp.aimFired = true; setBeacon(p); buzz(inp, 0.6, 40); }
+  } else {
+    V2.copy(inp.rayO).addScaledVector(inp.rayD, 0.6);
+    pos.setXYZ(1, V2.x, V2.y, V2.z);
+    v.aim.visible = false; inp.aimT = 0;
+  }
+  pos.needsUpdate = true;
+}
+
+// ---------- Regen-Eingabe ----------
+let desktopRain = false, mouseLocal = null;
+function updateRainInput(dt) {
+  let cand = null;
+  for (const inp of xrInputs) {
+    if (!inp.active || !inp.palmDown || inp.held) continue;
+    V2.copy(inp.palmPos); world.worldToLocal(V2);
+    if (V2.x * V2.x + V2.z * V2.z < (R + 0.03) ** 2 && V2.y > TOP + 0.05 && V2.y < TOP + 0.5) { cand = V2.clone(); break; }
+  }
+  if (!cand && desktopRain && mouseLocal) cand = new THREE.Vector3(mouseLocal.x, TOP + 0.21, mouseLocal.z);
+  rain.hold = clamp(rain.hold + (cand ? dt : -dt * 2), 0, 0.4);
+  const on = rain.hold > 0.2;
+  if (on !== rain.on) { rain.on = on; if (rainGain) rainGain.gain.setTargetAtTime(on ? 0.12 : 0, ac.currentTime, 0.25); }
+  if (cand) {
+    const ty = Math.min(cand.y - 0.035, TOP + 0.22);
+    const k = rain.vis < 0.05 ? 1 : Math.min(1, dt * 12);
+    rain.x += (cand.x - rain.x) * k; rain.y += (ty - rain.y) * k; rain.z += (cand.z - rain.z) * k;
+  }
+}
+
+// ---------- Knöpfe drücken ----------
+function pressButton(b) { b.cool = 0.8; b.push = 1; tone(880, 1320, 0.12, 'triangle', 0.12); b.onPress(); }
+function updateButtons(dt) {
+  for (const b of buttons) {
+    b.cool -= dt;
+    let touching = false;
+    for (const inp of xrInputs) {
+      if (!inp.active || !inp.hasPoke) continue;
+      V2.copy(inp.poke); world.worldToLocal(V2);
+      const dx = V2.x - b.x, dz = V2.z - b.z;
+      if (dx * dx + dz * dz < 0.019 * 0.019 && V2.y > TOP - 0.005 && V2.y < TOP + 0.02) {
+        touching = true;
+        if (!b.pressed && b.cool <= 0) { pressButton(b); buzz(inp); }
+      }
+    }
+    b.pressed = touching;
+  }
+}
+
+// ---------- Hover-Hervorhebung ----------
+function updateHover() {
+  const hov = new Set();
+  for (const inp of xrInputs) {
+    inp.hoverThing = null;
+    if (inp.active && !inp.held && !inp.pinching && (inp.kind === 'hand' || inp.kind === 'controller')) {
+      inp.hoverThing = nearestThing(inp.pinchPoint);
+      if (inp.hoverThing) hov.add(inp.hoverThing);
+    }
+  }
+  for (const t of things) {
+    const h = (hov.has(t) || t.held) ? 1 : 0;
+    if (t.hl !== h) { t.hl = h; for (const m of t.mats) m.emissive.setHex(h ? 0x4a4a4a : 0x000000); }
+  }
+}
+
+function updateInteractions(dt) {
+  for (const inp of allInputs) {
+    const started = inp.pinching && !inp.prevPinch, ended = !inp.pinching && inp.prevPinch;
+    if (started) onPinchStart(inp);
+    if (inp.pinching && inp.held) followHand(inp, dt);
+    if (ended) onPinchEnd(inp);
+    inp.prevPinch = inp.pinching;
+  }
+  if (mode !== 'placed') return;
+  updateTwoHand();
+  for (const inp of xrInputs) updatePointing(inp, dt);
+  updateRainInput(dt);
+  updateButtons(dt);
+  updateHover();
+}
+
+// ---------- Physik ----------
+function support(t, x, z, maxTop) {
+  let s = -Infinity;
+  if (x * x + z * z < RS * RS) s = TOP;
+  for (const o of things) {
+    if (o === t || o.held || o.onFloor) continue;
+    const top = o.root.position.y + o.hy;
+    if (top > maxTop + 0.004 || top <= s) continue;
+    V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
+    const m = t.r * 0.45;
+    if (Math.abs(V3.x) < o.hx + m && Math.abs(V3.z) < o.hz + m) s = top;
+  }
+  return s;
+}
+function updateThings(dt) {
+  const floorL = (0 - world.position.y) / world.scale.x;
+  for (const t of things) {
+    if (t.held) continue;
+    const p = t.root.position;
+    if (t.onFloor) { t.respawnT -= dt; if (t.respawnT <= 0) dropIn(t); continue; }
+    if (!t.resting) {
+      const prevBottom = p.y - t.hy;
+      t.vel.y -= G * dt;
+      p.addScaledVector(t.vel, dt);
+      const sup = support(t, p.x, p.z, prevBottom);
+      const bottom = p.y - t.hy;
+      if (sup > -Infinity && bottom <= sup && t.vel.y <= 0) {
+        p.y = sup + t.hy;
+        if (t.vel.y < -0.35) { tone(160 + Math.random() * 80, 110, 0.06, 'sine', Math.min(0.18, -t.vel.y * 0.08)); t.vel.y *= -0.3; t.vel.x *= 0.6; t.vel.z *= 0.6; }
+        else { t.vel.set(0, 0, 0); t.resting = true; }
+      } else if (bottom <= floorL) {
+        p.y = floorL + t.hy; t.vel.set(0, 0, 0); t.onFloor = true; t.respawnT = 3;
+        tone(130, 60, 0.18, 'sine', 0.2);
+      }
+      if (p.y < floorL - 2) dropIn(t);
+    } else if (p.y - t.hy > support(t, p.x, p.z, p.y - t.hy) + 0.003) t.resting = false;
+    E1.setFromQuaternion(t.root.quaternion, 'YXZ');
+    Q1.setFromAxisAngle(UP, E1.y);
+    t.root.quaternion.slerp(Q1, Math.min(1, dt * (t.resting ? 8 : 2)));
+  }
+}
+
+// ---------- Wuschel-KI ----------
+function blockedAt(c, x, z) {
+  const bottom = c.root.position.y - c.hy;
+  if (bottom < TOP + 0.004) {
+    if (x * x + z * z > (RS - 0.015) ** 2) return true;
+    for (const o of obstacles) if ((x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + 0.01) ** 2) return true;
+  }
+  for (const o of things) {
+    if (o === c || o.held || o.onFloor || o.kind === 'creature') continue;
+    if (o.root.position.y + o.hy <= bottom + 0.006) continue;
+    if (o.root.position.y - o.hy > c.root.position.y + c.hy) continue;
+    V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
+    if (Math.abs(V3.x) < o.hx + c.r * 0.8 && Math.abs(V3.z) < o.hz + c.r * 0.8) return true;
+  }
+  return false;
+}
+let T = 0;
+function updateCreatures(dt) {
+  const tips = [];
+  for (const inp of xrInputs) if (inp.active) {
+    if (inp.hasPoke) tips.push(world.worldToLocal(inp.poke.clone()));
+    if (inp.kind !== 'screen') tips.push(world.worldToLocal(inp.pinchPoint.clone()));
+  }
+  if (!renderer.xr.isPresenting && mouseLocal && !mouse.pinching) tips.push(new THREE.Vector3(mouseLocal.x, TOP + 0.02, mouseLocal.z));
+  const dir = new THREE.Vector3();
+  for (const c of creatures) {
+    const a = c.ai; a.phase += dt;
+    c.wet = Math.max(0, c.wet - dt * 0.2);
+    c.bm.color.copy(c.baseColor).lerp(WETC, c.wet * 0.6);
+    a.blink -= dt;
+    const blinkS = a.blink < 0.12 ? 0.15 : 1; if (a.blink < 0) a.blink = rand(2, 5);
+    if (c.held) {
+      c.body.rotation.z = Math.sin(T * 22) * 0.35; c.body.position.y = 0;
+      c.eyes.scale.set(1.35, 1.35 * blinkS, 1.35); continue;
+    }
+    c.eyes.scale.set(1, blinkS, 1);
+    c.body.rotation.z *= 0.85;
+    if (!c.resting || c.onFloor) { c.body.position.y *= 0.8; continue; }
+    const p = c.root.position;
+    dir.set(0, 0, 0);
+    let mode2 = 'wander';
+    for (const tp of tips) {
+      const dx = p.x - tp.x, dz = p.z - tp.z, dy = tp.y - p.y, d = Math.hypot(dx, dz);
+      if (d < 0.07 && dy < 0.12 && dy > -0.03) { dir.x += dx / (d + 1e-3) * (0.07 - d); dir.z += dz / (d + 1e-3) * (0.07 - d); mode2 = 'flee'; }
+    }
+    if (rain.vis > 0.5) {
+      const dx = p.x - rain.x, dz = p.z - rain.z, d = Math.hypot(dx, dz);
+      if (d < 0.075) { dir.x += dx / (d + 1e-3) * (0.08 - d); dir.z += dz / (d + 1e-3) * (0.08 - d); mode2 = 'flee'; c.wet = Math.min(1, c.wet + dt * 3); }
+    }
+    let speed = 0.11;
+    if (mode2 !== 'flee') {
+      let tx, tz;
+      if (beacon.active) { tx = beacon.pos.x + Math.cos(c.slot) * 0.03; tz = beacon.pos.z + Math.sin(c.slot) * 0.03; mode2 = 'beacon'; }
+      else {
+        a.retarget -= dt;
+        if (a.retarget <= 0 || Math.hypot(a.tx - p.x, a.tz - p.z) < 0.01) {
+          const s = randomSpot(); a.tx = s.x; a.tz = s.z; a.retarget = rand(2, 6); a.pause = Math.random() < 0.35 ? rand(1, 3) : 0;
+        }
+        tx = a.tx; tz = a.tz;
+      }
+      const dx = tx - p.x, dz = tz - p.z, d = Math.hypot(dx, dz);
+      if (mode2 === 'beacon' && d < 0.007) mode2 = 'party';
+      else if (d > 0.004) dir.set(dx / d, 0, dz / d);
+      if (mode2 === 'wander' && a.pause > 0) { a.pause -= dt; dir.set(0, 0, 0); }
+      speed = mode2 === 'beacon' ? 0.07 : 0.035;
+    }
+    if (dir.lengthSq() > 1e-8) {
+      dir.normalize();
+      const step = speed * dt, stuck = blockedAt(c, p.x, p.z);
+      let moved = false;
+      for (const rot of [0, 0.8, -0.8, 1.6, -1.6]) {
+        const cs = Math.cos(rot), sn = Math.sin(rot);
+        const dx = dir.x * cs + dir.z * sn, dz = -dir.x * sn + dir.z * cs;
+        const nx = p.x + dx * step, nz = p.z + dz * step;
+        if (stuck || !blockedAt(c, nx, nz)) {
+          p.x = nx; p.z = nz; moved = true;
+          E1.setFromQuaternion(c.root.quaternion, 'YXZ');
+          c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(dx, dz), Math.min(1, dt * 10)));
+          break;
+        }
+      }
+      if (!moved && mode2 === 'wander') a.retarget = 0;
+      c.body.position.y = Math.abs(Math.sin(a.phase * (mode2 === 'flee' ? 26 : 18))) * 0.005;
+      c.body.rotation.y *= 0.9;
+    } else if (mode2 === 'party') {
+      c.body.position.y = Math.abs(Math.sin(a.phase * 9)) * 0.012;
+      c.body.rotation.y += dt * 5;
+    } else {
+      c.body.position.y *= 0.8; c.body.rotation.y *= 0.9;
+      const br = 1 + Math.sin(a.phase * 3) * 0.03; c.body.scale.set(1, br, 1);
+    }
+  }
+}
+
+// ---------- Platzieren ----------
+let hitTestSource = null, isAR = false, placedOnce = false;
+const placeTarget = new THREE.Vector3();
+function enterPlacing() {
+  for (const inp of allInputs) release(inp);
+  two.active = false; mode = 'placing'; placedOnce = false; showHint('placing');
+}
+function placeWorld() {
+  mode = 'placed'; reticle.visible = false; showHint('help');
+  tone(392, 784, 0.25, 'triangle', 0.12);
+}
+function updatePlacing(frame) {
+  const cam = renderer.xr.getCamera();
+  cam.getWorldPosition(V1); cam.getWorldDirection(V2);
+  let have = false;
+  if (hitTestSource && frame) {
+    const res = frame.getHitTestResults(hitTestSource);
+    if (res.length) {
+      const pose = res[0].getPose(renderer.xr.getReferenceSpace());
+      if (pose) {
+        reticle.matrix.fromArray(pose.transform.matrix);
+        V3.set(0, 1, 0).transformDirection(reticle.matrix);
+        if (V3.y > 0.8) { placeTarget.setFromMatrixPosition(reticle.matrix); have = true; }
+      }
+    }
+  }
+  if (!have) {
+    const tableY = isAR ? V1.y - 0.45 : 0.75;
+    let ok = false;
+    if (V2.y < -0.1) {
+      const t = (tableY - V1.y) / V2.y;
+      if (t > 0.25 && t < 1.6) { placeTarget.copy(V1).addScaledVector(V2, t); ok = true; }
+    }
+    if (!ok) {
+      const h = Math.hypot(V2.x, V2.z) || 1;
+      placeTarget.set(V1.x + V2.x / h * 0.6, tableY, V1.z + V2.z / h * 0.6);
+    }
+  }
+  reticle.visible = have;
+  if (!placedOnce) { world.position.copy(placeTarget); placedOnce = true; } else world.position.lerp(placeTarget, 0.35);
+  world.rotation.y = Math.atan2(V1.x - world.position.x, V1.z - world.position.z);
+  world.updateMatrixWorld(true);
+}
+
+// ---------- Effekte pro Frame ----------
+const camPos = new THREE.Vector3();
+function updateFx(dt) {
+  // Fingerspitzen & Strahlen
+  for (const inp of xrInputs) {
+    const v = inp.vis;
+    if (!inp.active) { v.thumb.visible = v.index.visible = v.ray.visible = v.aim.visible = false; continue; }
+    v.tipMat.color.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : 0xffffff);
+    if (inp.kind === 'hand') {
+      const j = inp.hand.joints;
+      v.thumb.position.copy(j['thumb-tip'].position); v.index.position.copy(j['index-finger-tip'].position);
+      v.thumb.visible = v.index.visible = isAR;
+    } else if (inp.kind === 'controller') {
+      v.index.position.copy(inp.pinchPoint); v.index.visible = true; v.thumb.visible = false;
+      if (!inp.pointing || mode !== 'placed') {
+        const pos = v.ray.geometry.attributes.position;
+        V2.copy(inp.rayO).addScaledVector(inp.rayD, inp.rayGrab ? inp.rayGrabDist : 0.4);
+        pos.setXYZ(0, inp.rayO.x, inp.rayO.y, inp.rayO.z); pos.setXYZ(1, V2.x, V2.y, V2.z); pos.needsUpdate = true;
+        v.ray.visible = true;
+      }
+    } else { v.thumb.visible = v.index.visible = false; }
+    if (mode !== 'placed' && inp.kind === 'hand') { v.ray.visible = false; v.aim.visible = false; }
+  }
+  // Regen
+  rain.vis += ((rain.on ? 1 : 0) - rain.vis) * Math.min(1, dt * 4);
+  cloud.visible = rain.vis > 0.02;
+  cloud.position.set(rain.x, rain.y, rain.z);
+  cloud.scale.setScalar(0.3 + 0.7 * rain.vis);
+  cloud.rotation.y += dt * 0.3;
+  let anyDrop = false;
+  for (let i = 0; i < DROPS; i++) {
+    if (dpy[i] > -50) dpy[i] -= 0.55 * dt;
+    if (dpy[i] < TOP) {
+      if (rain.on) {
+        const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 0.045;
+        dpx[i] = rain.x + Math.cos(a) * r; dpz[i] = rain.z + Math.sin(a) * r;
+        dpy[i] = rain.y - 0.01 - (dpy[i] < -50 ? Math.random() * (rain.y - TOP) : 0);
+      } else dpy[i] = -99;
+    }
+    const on = dpy[i] > -50; anyDrop ||= on;
+    dummy.position.set(dpx[i], on ? dpy[i] : 0, dpz[i]); dummy.scale.setScalar(on ? 1 : 0); dummy.updateMatrix();
+    dropMesh.setMatrixAt(i, dummy.matrix);
+  }
+  dropMesh.instanceMatrix.needsUpdate = true; dropMesh.visible = anyDrop;
+  // Ziel
+  if (beacon.active) {
+    beacon.t -= dt;
+    const op = clamp(beacon.t / 1.5, 0, 1);
+    bRing.scale.setScalar(1 + 0.25 * Math.sin(T * 6)); bRing.material.opacity = op;
+    bBeam.material.opacity = 0.5 * op; bStar.material.opacity = op;
+    bStar.rotation.y += dt * 2; bStar.position.y = 0.15 + Math.sin(T * 3) * 0.006;
+    if (beacon.t <= 0) { beacon.active = false; beaconG.visible = false; }
+  }
+  // Knopfkappen
+  for (const b of buttons) { b.push = Math.max(0, b.push - dt * 4); b.cap.position.y = TOP + 0.005 - 0.004 * (b.pressed ? 1 : b.push); }
+  // Tisch in VR/Desktop
+  table.position.set(world.position.x, 0, world.position.z);
+  table.rotation.y = world.rotation.y;
+  table.scale.set(world.scale.x, Math.max(0.01, world.position.y), world.scale.x);
+  // Hinweis-Tafel
+  if (!renderer.xr.isPresenting) { hint.visible = false; return; }
+  hintT -= dt;
+  const op = clamp(hintT / 1.5, 0, 1);
+  hint.visible = op > 0.01; hint.material.opacity = op;
+  if (hint.visible) {
+    if (mode === 'placing') hint.position.copy(world.position).add(V2.set(0, 0.3, 0));
+    else world.localToWorld(hint.position.set(0, TOP + 0.24, -0.1));
+    renderer.xr.getCamera().getWorldPosition(camPos);
+    hint.lookAt(camPos.x, hint.position.y, camPos.z);
+  }
+}
+
+// ---------- XR-Sitzung ----------
+const st = $('status');
+async function startXR(xrMode) {
+  initAudio();
+  const opts = xrMode === 'immersive-ar'
+    ? { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'hit-test', 'plane-detection'] }
+    : { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] };
+  try {
+    const session = await navigator.xr.requestSession(xrMode, opts);
+    isAR = xrMode === 'immersive-ar' && session.environmentBlendMode !== 'opaque';
+    await renderer.xr.setSession(session);
+  } catch (e) {
+    st.textContent = 'Start fehlgeschlagen: ' + (e && e.message ? e.message : e) + (inIframe ? ' – öffne die Seite in einem eigenen Tab.' : '');
+  }
+}
+renderer.xr.addEventListener('sessionstart', () => {
+  const session = renderer.xr.getSession();
+  env.visible = !isAR; scene.background = isAR ? null : BG;
+  handModels.forEach(h => h.visible = !isAR);
+  $('ui').style.display = 'none';
+  world.scale.setScalar(1);
+  if (isAR && session.requestHitTestSource) {
+    session.requestReferenceSpace('viewer')
+      .then(vs => session.requestHitTestSource({ space: vs }))
+      .then(s => { hitTestSource = s; }).catch(() => {});
+  }
+  enterPlacing();
+});
+renderer.xr.addEventListener('sessionend', () => {
+  hitTestSource = null; isAR = false;
+  env.visible = true; scene.background = BG;
+  $('ui').style.display = '';
+  for (const inp of allInputs) release(inp);
+  mode = 'placed'; reticle.visible = false; hint.visible = false;
+  world.position.set(0, 0.75, 0); world.rotation.set(0, 0, 0); world.scale.setScalar(1);
+  rain.hold = 0;
+});
+$('btnAR').addEventListener('click', () => startXR('immersive-ar'));
+$('btnVR').addEventListener('click', () => startXR('immersive-vr'));
+$('hide').addEventListener('click', () => { $('ui').style.display = 'none'; });
+
+(async () => {
+  if (!navigator.xr) {
+    st.textContent = 'Dieser Browser kann kein WebXR. Öffne die Seite im Browser der Meta Quest. Hier läuft die Vorschau am Bildschirm.';
+    return;
+  }
+  let ar = false, vr = false, err = false;
+  try { ar = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { err = true; }
+  try { vr = await navigator.xr.isSessionSupported('immersive-vr'); } catch (e) { err = true; }
+  $('btnAR').disabled = !ar; $('btnVR').disabled = !vr;
+  if (err || (!ar && !vr && inIframe)) st.textContent = 'WebXR ist in dieser eingebetteten Ansicht gesperrt. Öffne die Seite direkt im Quest-Browser (eigener Tab oder eigener HTTPS-Server).';
+  else if (!ar && !vr) st.textContent = 'Kein XR-Gerät gefunden. Hier läuft die Vorschau am Bildschirm.';
+  else if (!ar) st.textContent = 'AR wird hier nicht unterstützt, VR schon.';
+  else st.textContent = 'Bereit. Controller weglegen, dann übernimmt das Handtracking.';
+})();
+
+// ---------- Maus (Desktop-Vorschau) ----------
+const ndc = new THREE.Vector2();
+const cv = renderer.domElement;
+function rayFromEvent(e) { ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, camera); return raycaster.ray; }
+let clickCand = null;
+cv.addEventListener('pointerdown', e => {
+  if (renderer.xr.isPresenting) return;
+  initAudio();
+  const ray = rayFromEvent(e);
+  const hb = raycaster.intersectObjects(buttons.map(b => b.cap), false)[0];
+  if (hb) { pressButton(hb.object.userData.button); return; }
+  const h = raycastThing(ray.origin.clone(), ray.direction.clone());
+  if (h) {
+    controls.enabled = false;
+    mouse.forced = h.thing; mouse.pinchPoint.copy(h.point); mouse.pinchQuat.identity();
+    mouse.dragY = h.point.y + 0.025 * world.scale.x; mouse.pinching = true;
+    try { cv.setPointerCapture(e.pointerId); } catch (er) {}
+    return;
+  }
+  const p = rayToPlatform(ray.origin, ray.direction);
+  if (p) clickCand = { x: e.clientX, y: e.clientY, p };
+});
+cv.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting) return;
+  const ray = rayFromEvent(e);
+  if (mouse.pinching) {
+    const t = (mouse.dragY - ray.origin.y) / ray.direction.y;
+    if (t > 0) mouse.pinchPoint.copy(ray.origin).addScaledVector(ray.direction, t);
+  }
+  const p = rayToPlatform(ray.origin, ray.direction);
+  mouseLocal = p ? p.clone() : null;
+});
+const endMouse = e => {
+  if (mouse.pinching) { mouse.pinching = false; controls.enabled = true; }
+  else if (clickCand && e && Math.hypot(e.clientX - clickCand.x, e.clientY - clickCand.y) < 6) setBeacon(clickCand.p);
+  clickCand = null;
+};
+cv.addEventListener('pointerup', endMouse);
+cv.addEventListener('pointercancel', () => { clickCand = null; mouse.pinching = false; controls.enabled = true; });
+cv.addEventListener('pointerleave', () => { mouseLocal = null; });
+addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') { desktopRain = true; initAudio(); } });
+addEventListener('keyup', e => { if (e.key === 'r' || e.key === 'R') desktopRain = false; });
+
+// ---------- Hauptschleife ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop((time, frame) => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  T += dt;
+  world.updateMatrixWorld(true);
+  readInputs();
+  if (mode === 'placing') updatePlacing(frame);
+  updateInteractions(dt);
+  if (mode === 'placed') { updateThings(dt); updateCreatures(dt); }
+  updateFx(dt);
+  if (!renderer.xr.isPresenting) controls.update();
+  renderer.render(scene, camera);
+});
+}
+</script>
+</body>
+</html>
