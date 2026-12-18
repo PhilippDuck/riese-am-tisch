@@ -41,7 +41,8 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
   <details>
     <summary>Steuerung</summary>
     <ul>
-      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 5 Level, dann die Spielwiese.</li>
+      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 10 Level, dann die Spielwiese.</li>
+      <li><b>Regen</b> lässt Ranken-Brücken wachsen und treibt Mühlräder an (Zugbrücke). <b>Druckplatten</b> öffnen Tore, solange etwas Schweres darauf liegt. Die <b>Krähe</b> verscheuchst du mit der Hand.</li>
       <li><b>Start in AR:</b> Die Welt erscheint auf Brusthöhe vor dir. „Neu platzieren“ stellt sie auf einen echten Tisch.</li>
       <li><b>Kneifen</b> (Daumen + Zeigefinger): Felsen, Klötze und Planken greifen und werfen</li>
       <li><b>Zeigen und kurz halten</b> auf die Wiese: Stoppschild, die Wuschel warten davor (auf der Spielwiese: Ziel)</li>
@@ -401,6 +402,212 @@ dropMesh.frustumCulled = false; world.add(dropMesh);
 const dpx = new Float32Array(DROPS), dpy = new Float32Array(DROPS).fill(-99), dpz = new Float32Array(DROPS);
 const dummy = new THREE.Object3D();
 
+// ---------- Mechaniken: Tor + Druckplatte, Rankenbrücke, Mühlrad + Zugbrücke, Krähe ----------
+const surfaces = [], gates = [], vines = [], mills = [];
+function pathDirAt(x, z) {
+  const np = nearestOnPath(x, z), a = pathW[np.seg - 1], b = pathW[np.seg];
+  const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+  return { dx: (b.x - a.x) / l, dz: (b.z - a.z) / l, px: np.px, pz: np.pz };
+}
+// Welt-Versatz (dx,dz) in das lokale System eines um yaw gedrehten Objekts
+function toLocalXZ(dx, dz, yaw) { const c = Math.cos(yaw), s = Math.sin(yaw); return [dx * c - dz * s, dx * s + dz * c]; }
+function rainNear(x, z, r = 0.07) { return rain.vis > 0.5 && Math.hypot(rain.x - x, rain.z - z) < r; }
+
+function buildGate(def) {
+  const a = pathW[def.seg - 1], b = pathW[def.seg];
+  const x = a.x + (b.x - a.x) * def.t, z = a.z + (b.z - a.z) * def.t;
+  const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = yaw; levelG.add(g);
+  const wood = mat(0x5b4636), metal = mat(0x7d8590);
+  for (const sgn of [-1, 1]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.05, 0.008), wood); post.position.set(sgn * 0.025, TOP + 0.025, 0); g.add(post); }
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.007, 0.01), wood); beam.position.set(0, TOP + 0.05, 0); g.add(beam);
+  const door = new THREE.Group(); door.position.y = TOP; g.add(door);
+  for (let k = 0; k < 5; k++) { const bar = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.038, 0.003), metal); bar.position.set(-0.018 + k * 0.009, 0.019, 0); door.add(bar); }
+  for (const y of [0.01, 0.029]) { const cb = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.003, 0.003), metal); cb.position.set(0, y, 0); door.add(cb); }
+  const [px, pz] = def.plate;
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.004, 18), new THREE.MeshStandardMaterial({ color: 0xb8c0ca, roughness: .5 }));
+  plate.position.set(px, TOP + 0.002, pz); levelG.add(plate);
+  // Leitung von der Platte zum Tor, damit man den Zusammenhang sieht
+  const L = Math.hypot(x - px, z - pz);
+  const wire = new THREE.Mesh(new THREE.PlaneGeometry(0.003, L).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x3b3f46 }));
+  wire.position.set((x + px) / 2, TOP + 0.0007, (z + pz) / 2); wire.rotation.y = Math.atan2(x - px, z - pz); levelG.add(wire);
+  obstacles.push({ x: px, z: pz, r: 0.026 });
+  gates.push({ x, z, yaw, door, plate, px, pz, open: 0, pressed: false });
+}
+function buildVine(def) {
+  const d = pathDirAt(def.x, def.z), yaw = Math.atan2(d.dx, d.dz);
+  const river = rivers.find(r => inRiver(d.px, d.pz));
+  const half = (river ? river.w / 2 : 0.02) + 0.014, len = half * 2;
+  const g = new THREE.Group(); g.position.set(d.px, 0, d.pz); g.rotation.y = yaw; levelG.add(g);
+  const geo = new THREE.BoxGeometry(0.026, 0.005, len); geo.translate(0, 0, len / 2);
+  const stem = new THREE.Mesh(geo, mat(0x4f9d3a)); stem.position.set(0, TOP + 0.0025, -half); stem.scale.z = 0.001; g.add(stem);
+  const leaves = [];
+  for (let k = 0; k < 9; k++) {
+    const f = (k + 0.5) / 9;
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.006, 6, 4), mat(0x74c365)); leaf.scale.set(1, 0.4, 1.6);
+    leaf.position.set((k % 2 ? 1 : -1) * 0.014, TOP + 0.005, -half + f * len); leaf.rotation.y = (k % 2 ? 1 : -1) * 0.6;
+    leaf.userData.f = f; leaf.visible = false; g.add(leaf); leaves.push(leaf);
+  }
+  const seed = new THREE.Group(); seed.position.set(0, TOP, -half - 0.012); g.add(seed);
+  const nut = new THREE.Mesh(new THREE.SphereGeometry(0.007, 8, 6), mat(0x8a5a2b)); nut.scale.y = 0.7; nut.position.y = 0.004; seed.add(nut);
+  const sprout = new THREE.Mesh(new THREE.ConeGeometry(0.004, 0.016, 6), mat(0x6fbf4a)); sprout.position.y = 0.012; seed.add(sprout);
+  const v = { g: 0, done: false, stem, leaves, sprout, cx: d.px, cz: d.pz, sx: d.px - d.dx * (half + 0.012), sz: d.pz - d.dz * (half + 0.012) };
+  surfaces.push({ x: d.px, z: d.pz, yaw, hx: 0.013, hz: half, top: TOP + 0.005, on: () => v.g >= 0.98 });
+  vines.push(v);
+}
+function buildMill(def) {
+  const d = pathDirAt(def.x, def.z), yaw = Math.atan2(d.dx, d.dz);
+  const river = rivers.find(r => inRiver(d.px, d.pz));
+  const half = river ? river.w / 2 : 0.02, len = half * 2 + 0.02;
+  const hx = d.px - d.dx * (half + 0.01), hz = d.pz - d.dz * (half + 0.01);
+  const hinge = new THREE.Group(); hinge.position.set(hx, TOP + 0.003, hz); hinge.rotation.y = yaw; levelG.add(hinge);
+  const pivot = new THREE.Group(); hinge.add(pivot);
+  const geo = new THREE.BoxGeometry(0.03, 0.005, len); geo.translate(0, 0, len / 2);
+  pivot.add(new THREE.Mesh(geo, mat(0x9c6b3f)));
+  for (const sgn of [-1, 1]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.045, 0.005), mat(0x5b4636)); post.position.set(sgn * 0.02, 0.02, -0.004); hinge.add(post); }
+  // Mühlrad
+  const [wx, wz] = def.wheel;
+  const wheel = new THREE.Group(); wheel.position.set(wx, TOP, wz); wheel.rotation.y = Math.atan2(hx - wx, hz - wz) + Math.PI / 2; levelG.add(wheel);
+  const spinner = new THREE.Group(); spinner.position.y = 0.03; wheel.add(spinner);
+  const wm = mat(0x8b5e34);
+  spinner.add(new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.003, 6, 18), wm));
+  spinner.add(new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.012, 8).rotateX(Math.PI / 2), wm));
+  for (let k = 0; k < 8; k++) {
+    const a = k / 8 * Math.PI * 2;
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.011, 0.012), mat(0xa47148)); pad.position.set(Math.cos(a) * 0.022, Math.sin(a) * 0.022, 0); pad.rotation.z = a; spinner.add(pad);
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.0015, 0.0015), wm); sp.position.set(Math.cos(a) * 0.01, Math.sin(a) * 0.01, 0); sp.rotation.z = a; spinner.add(sp);
+  }
+  for (const sgn of [-1, 1]) { const st = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.032, 0.004), mat(0x5b4636)); st.position.set(0, 0.016, sgn * 0.01); wheel.add(st); }
+  // Seil vom Rad zur Brücke
+  const rope = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(wx, TOP + 0.052, wz), new THREE.Vector3(hx, TOP + 0.045, hz)]), new THREE.LineBasicMaterial({ color: 0xd9c7a0 }));
+  levelG.add(rope);
+  obstacles.push({ x: wx, z: wz, r: 0.032 });
+  const m = { b: 0, pivot, spinner, wx, wz, spin: 0, speed: 0, wasDown: false };
+  surfaces.push({ x: d.px, z: d.pz, yaw, hx: 0.015, hz: half + 0.01, top: TOP + 0.006, on: () => m.b > 0.95 });
+  mills.push(m);
+}
+function updateMechanics(dt) {
+  for (const g of gates) {
+    const pressed = things.some(t => !t.held && !t.carried && t.kind !== 'creature' &&
+      Math.hypot(t.root.position.x - g.px, t.root.position.z - g.pz) < 0.026 && t.root.position.y - t.hy < TOP + 0.012);
+    if (pressed !== g.pressed) { g.pressed = pressed; tone(pressed ? 440 : 330, pressed ? 660 : 220, 0.15, 'triangle', 0.1); }
+    g.open = clamp(g.open + (pressed ? 1 : -1) * dt / 0.6, 0, 1);
+    g.door.position.y = TOP - g.open * 0.04;
+    g.plate.position.y = TOP + (pressed ? 0.0006 : 0.002);
+    g.plate.material.emissive.setHex(pressed ? 0x2f9e44 : 0x000000);
+  }
+  for (const v of vines) {
+    const wet = rainNear(v.sx, v.sz) || rainNear(v.cx, v.cz);
+    if (!v.done) {
+      v.g = clamp(v.g + (wet ? dt / 3.5 : -dt / 8), 0, 1);
+      if (v.g >= 1) { v.done = true; [659, 880, 1047].forEach((f, k) => setTimeout(() => tone(f, f, 0.15, 'triangle', 0.09), k * 80)); }
+    }
+    v.stem.scale.z = Math.max(0.001, v.g);
+    v.leaves.forEach(l => { l.visible = l.userData.f <= v.g; });
+    v.sprout.scale.setScalar(1 + v.g * 0.6);
+  }
+  for (const m of mills) {
+    const wet = rainNear(m.wx, m.wz, 0.065);
+    m.b = clamp(m.b + (wet ? dt / 2.5 : -dt / 6), 0, 1);
+    m.speed += ((wet ? 7 : 0.2) - m.speed) * Math.min(1, dt * 3);
+    m.spin += m.speed * dt; m.spinner.rotation.z = m.spin;
+    m.pivot.rotation.x = -(1 - m.b) * Math.PI * 0.47;
+    const down = m.b > 0.95;
+    if (down !== m.wasDown) { m.wasDown = down; tone(down ? 300 : 200, down ? 200 : 300, 0.12, 'square', 0.04); }
+  }
+  updateCrow(dt);
+}
+
+// Krähe: klaut Planken und Wuschel. Hand in ihre Nähe = verscheuchen.
+const crow = (() => {
+  const g = new THREE.Group(); g.visible = false; world.add(g);
+  const bm = mat(0x22232a);
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), bm); body.scale.set(0.8, 0.75, 1.4); g.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.008, 10, 8), bm); head.position.set(0, 0.006, 0.016); g.add(head);
+  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.003, 0.01, 6), mat(0xf4a261)); beak.rotation.x = Math.PI / 2; beak.position.set(0, 0.005, 0.026); g.add(beak);
+  for (const sgn of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.0018, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff })); e.position.set(sgn * 0.004, 0.009, 0.021); g.add(e); }
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.002, 0.012), bm); tail.position.set(0, 0.002, -0.021); g.add(tail);
+  const wings = [-1, 1].map(sgn => {
+    const w = new THREE.Group(); w.position.set(sgn * 0.008, 0.004, 0); g.add(w);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.002, 0.016), bm); m.position.x = sgn * 0.015; w.add(m);
+    w.userData.sgn = sgn; return w;
+  });
+  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.014, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .25, depthWrite: false }));
+  shadow.visible = false; world.add(shadow);
+  return { g, wings, shadow, state: 'off', timer: 0, target: null, carry: null, ex: 0, ez: 0 };
+})();
+function caw() { tone(560, 380, 0.12, 'sawtooth', 0.05); setTimeout(() => tone(520, 360, 0.14, 'sawtooth', 0.05), 160); }
+function dropCarry() {
+  const t = crow.carry;
+  if (t && things.includes(t)) { t.carried = false; t.resting = false; t.vel.set(0, -0.05, 0); }
+  crow.carry = null;
+}
+function scareCrow() { if (crow.state === 'carry') dropCarry(); if (crow.state !== 'off') { crow.state = 'flee'; caw(); } }
+function crowHit(o, d) { raycaster.set(o, d); return crow.g.visible && raycaster.intersectObject(crow.g, true).length > 0; }
+function pickCrowTarget() {
+  // Planken sind beliebter als Wuschel
+  const ts = [];
+  for (const t of things) {
+    if (t.held || t.carried || t.onFloor || !t.resting) continue;
+    if (t.kind === 'block' && t.hx > 0.04) ts.push(t, t);
+    else if (t.kind === 'creature' && t.state === 'walk') ts.push(t);
+  }
+  return ts.length ? ts[Math.floor(Math.random() * ts.length)] : null;
+}
+function updateCrow(dt) {
+  const C = crow, p = C.g.position;
+  if (!L.def.crow) { C.g.visible = false; C.shadow.visible = false; return; }
+  const flyTo = (tx, ty, tz, speed) => {
+    V3.set(tx - p.x, ty - p.y, tz - p.z); const d = V3.length();
+    if (d > 1e-4) { p.addScaledVector(V3, Math.min(d, speed * dt) / d); C.g.rotation.y = lerpAngle(C.g.rotation.y, Math.atan2(V3.x, V3.z), Math.min(1, dt * 6)); }
+    return d;
+  };
+  if (C.state === 'off') {
+    C.g.visible = false; C.shadow.visible = false;
+    if (L.done) return;
+    C.timer -= dt; if (C.timer > 0) return;
+    C.target = pickCrowTarget();
+    if (!C.target) { C.timer = 3; return; }
+    const a = Math.random() * Math.PI * 2; p.set(Math.cos(a) * 0.4, TOP + 0.25, Math.sin(a) * 0.4);
+    C.state = 'approach'; C.g.visible = true; caw();
+  }
+  if (C.state === 'approach' || C.state === 'carry') {
+    outer: for (const inp of xrInputs) {
+      if (!inp.active) continue;
+      for (const q of [inp.poke, inp.pinchPoint, inp.palmPos]) {
+        V2.copy(q); world.worldToLocal(V2);
+        if (V2.distanceTo(p) < 0.055) { scareCrow(); buzz(inp, 0.7, 60); break outer; }
+      }
+    }
+  }
+  if (C.state === 'approach') {
+    const t = C.target;
+    if (!things.includes(t) || t.held || t.carried || t.onFloor || t.state === 'home' || t.state === 'swim') {
+      C.target = pickCrowTarget(); if (!C.target) C.state = 'flee';
+    } else {
+      const tp = t.root.position;
+      if (flyTo(tp.x, tp.y + t.hy + 0.012, tp.z, 0.11) < 0.008) {
+        t.carried = true; t.resting = false; C.carry = t; C.state = 'carry';
+        const a = Math.atan2(p.z, p.x) + rand(-0.6, 0.6); C.ex = Math.cos(a) * 0.45; C.ez = Math.sin(a) * 0.45;
+        caw(); if (t.kind === 'creature') tone(1200, 1600, 0.2, 'square', 0.04);
+      }
+    }
+  } else if (C.state === 'carry') {
+    const t = C.carry;
+    const d = flyTo(C.ex, TOP + 0.2, C.ez, 0.07);
+    if (t && things.includes(t)) { t.root.position.set(p.x, p.y - t.hy - 0.012, p.z); t.vel.set(0, 0, 0); }
+    if (d < 0.01) { dropCarry(); C.state = 'flee'; }
+  } else if (C.state === 'flee') {
+    const r = Math.hypot(p.x, p.z) || 1;
+    flyTo(p.x / r * 0.65, TOP + 0.35, p.z / r * 0.65, 0.35);
+    if (Math.hypot(p.x, p.z) > 0.6) { C.state = 'off'; C.timer = L.def.crowEvery || 12; C.target = null; }
+  }
+  C.wings.forEach(w => { w.rotation.z = w.userData.sgn * Math.sin(T * 18) * 0.7; });
+  const rr = Math.hypot(p.x, p.z);
+  C.shadow.visible = C.g.visible && rr < RS;
+  C.shadow.position.set(p.x, TOP + 0.0015, p.z);
+}
+
 // ---------- Level ----------
 // Weg: Wegpunkte von A nach B. Flüsse: x,z Mitte, a Fließrichtung (rad), w Breite, len Länge.
 const LEVELS = [
@@ -421,6 +628,23 @@ const LEVELS = [
     rivers: [{ x: 0, z: 0, a: 0.6435, w: 0.032, len: 0.12 }],
     boulders: [[-0.11, 0.0], [0.11, 0.0]], towers: [[-0.135, -0.04, 2]], planks: [[0.04, 0.15, 1.2]],
     count: 8, interval: 1.4, par: 70 },
+  { name: 'Regenmacher', tip: 'Kein Brett weit und breit. Lass es mit der flachen Hand über dem Samen am Ufer regnen, bis die Ranke drüben ist.',
+    path: [[-0.17, 0.02], [0.17, 0.02]], rivers: [{ x: 0.02, z: 0.02, a: Math.PI / 2, w: 0.04, len: 0.36 }],
+    vines: [{ x: 0.02, z: 0.02 }], boulders: [[-0.1, 0.025]], count: 6, par: 50 },
+  { name: 'Die Mühle', tip: 'Regen aufs Mühlrad senkt die Zugbrücke. Hörst du auf, geht sie wieder hoch. Ein Stoppschild hilft.',
+    path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
+    mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 6, par: 60 },
+  { name: 'Das Tor', tip: 'Das Tor ist nur offen, solange etwas Schweres auf der Platte liegt. Der Fels auf dem Weg passt genau.',
+    path: [[-0.16, 0.08], [0, -0.02], [0.16, 0.06]], gates: [{ seg: 2, t: 0.5, plate: [0.03, 0.13] }],
+    boulders: [[-0.08, 0.03]], count: 6, par: 50 },
+  { name: 'Krähenalarm', tip: 'Eine Krähe klaut Planken und Wuschel. Fass mit der Hand nach ihr, dann lässt sie los.',
+    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.06, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
+    planks: [[-0.12, 0.1, 0.3], [0.0, -0.12, -0.4]], crow: 9, crowEvery: 12, count: 6, par: 70 },
+  { name: 'Finale', tip: 'Mühle, Tor und Krähe. Acht Wuschel. Viel Glück, Riese!',
+    path: [[-0.16, -0.1], [-0.04, 0.06], [0.06, -0.06], [0.16, 0.1]],
+    rivers: [{ x: -0.1, z: -0.02, a: -0.6435, w: 0.036, len: 0.14 }],
+    mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1] }],
+    boulders: [[0.11, 0.02]], crow: 15, crowEvery: 14, count: 8, interval: 1.6, par: 95 },
   { name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
 ];
 let L = null, levelIdx = 0;
@@ -431,6 +655,8 @@ function loadLevel(i) {
   for (const inp of allInputs) release(inp);
   while (things.length) removeThing(things[0]);
   levelG.clear(); obstacles.length = 0; rivers.length = 0;
+  surfaces.length = 0; gates.length = 0; vines.length = 0; mills.length = 0;
+  crow.state = 'off'; crow.carry = null; crow.g.visible = false; crow.shadow.visible = false; crow.timer = def.crow || 0;
   beacon.active = false; beaconG.visible = false;
   pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
   L = { def, sandbox: !!def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: def.count || 0, spawned: 0, spawnT: 1.2, done: false, stars: 0 };
@@ -444,7 +670,9 @@ function loadLevel(i) {
     for (let n = 0; n < 6; n++) makeCreature(creatureCols[n]);
   } else {
     (def.rivers || []).forEach(r => buildRiver({ ...r }));
-    buildPath(); buildCaveAndHome(); buildDecor(7, 0.045);
+    buildPath(); buildCaveAndHome();
+    (def.gates || []).forEach(buildGate); (def.vines || []).forEach(buildVine); (def.mills || []).forEach(buildMill);
+    buildDecor(7, 0.045);
     (def.planks || []).forEach(([x, z, yaw]) => makeBlock('plank', 0xc8814a, { x, z, yaw, y: TOP + 0.01 }));
     (def.towers || []).forEach(([x, z, n]) => { for (let k = 0; k < n; k++) makeBlock('cube', blockCols[k % 6], { x, z, yaw: 0, y: TOP + 0.016 + k * 0.032 }); });
     (def.boulders || []).forEach(([x, z, y]) => makeBoulder({ x, z, yaw: rand(0, 6), y: TOP + (y || 0.03) }));
@@ -480,7 +708,7 @@ const starStr = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Auf den Tisch stellen', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Ohne Tisch: einfach kneifen, dann schwebt sie vor dir']); hintT = Infinity; return; }
   const d = L.def;
-  if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Platscher: ${L.splashes}`, '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
+  if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
   if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, 'Kneifen: Felsen und Klötze greifen und wegwerfen', 'Zeigen und kurz halten: Stoppschild auf den Weg', `Alle ${d.count} Wuschel von A nach B bringen`]);
   hintT = 14;
@@ -491,7 +719,7 @@ function updateHud() {
   let lines;
   if (L.sandbox) lines = ['Spielwiese', '„Weiter“ = zurück zu Level 1'];
   else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
-  else lines = [`Level ${levelIdx + 1}/${LEVELS.length - 1} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Platscher ${L.splashes}`];
+  else lines = [`Level ${levelIdx + 1}/${LEVELS.length - 1} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
 }
@@ -770,6 +998,7 @@ function rayToPlatform(o, d) {
 // ---------- Greifen ----------
 function buzz(inp, s = 0.4, ms = 25) { try { inp.source?.gamepad?.hapticActuators?.[0]?.pulse?.(s, ms); } catch (e) {} }
 function grab(inp, t) {
+  if (t.carried) scareCrow();
   if (t.held && t.held !== inp) t.held.held = null;
   t.held = inp; inp.held = t; t.resting = false; t.onFloor = false;
   world.updateMatrixWorld(true);
@@ -811,6 +1040,7 @@ function onPinchStart(inp) {
   inp.btn = null;
   if (mode === 'placing') { if (inp.kind !== 'mouse') placeWorld(); return; }
   if (inp.kind !== 'mouse') { const b = buttonAt(inp); if (b) { inp.btn = b; b.pressed = false; b.holdT = 0; return; } }
+  if ((inp.kind === 'controller' || inp.kind === 'screen') && crowHit(inp.rayO, inp.rayD)) { scareCrow(); return; }
   let t = inp.forced; inp.forced = null;
   if (!t && (inp.kind === 'hand' || inp.kind === 'controller')) t = nearestThing(inp.pinchPoint);
   if (!t && (inp.kind === 'controller' || inp.kind === 'screen')) {
@@ -992,6 +1222,11 @@ function updateInteractions(dt) {
 const FOOT = [[0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8]];
 function support(t, x, z, maxTop) {
   let s = groundAt(x, z);
+  for (const sf of surfaces) {
+    if (!sf.on() || sf.top > maxTop + 0.004 || sf.top <= s) continue;
+    const [lx, lz] = toLocalXZ(x - sf.x, z - sf.z, sf.yaw), m = t.r * 0.45;
+    if (Math.abs(lx) < sf.hx + m && Math.abs(lz) < sf.hz + m) s = sf.top;
+  }
   if (t.kind !== 'creature' && s < TOP) {
     // Fußabdruck: liegt ein Ende auf festem Boden, trägt der Boden (z. B. Planke über dem Fluss)
     E1.setFromQuaternion(t.root.quaternion, 'YXZ');
@@ -1003,6 +1238,7 @@ function support(t, x, z, maxTop) {
   }
   for (const o of things) {
     if (o === t || o.held || o.onFloor) continue;
+    if (o.carried) continue;
     if (o.kind === 'creature' && L && !L.sandbox) continue; // im Level liegt nichts auf den Wuscheln
     const top = o.root.position.y + o.hy;
     if (top > maxTop + 0.004 || top <= s) continue;
@@ -1015,7 +1251,7 @@ function support(t, x, z, maxTop) {
 function updateThings(dt) {
   const floorL = (0 - world.position.y) / world.scale.x;
   for (const t of things) {
-    if (t.held) continue;
+    if (t.held || t.carried) continue;
     const p = t.root.position;
     if (t.onFloor) { t.respawnT -= dt; if (t.respawnT <= 0) dropIn(t); continue; }
     if (!t.resting) {
@@ -1043,6 +1279,11 @@ function updateThings(dt) {
 // ---------- Wuschel-KI ----------
 function blockedAt(c, x, z) {
   const bottom = c.root.position.y - c.hy;
+  for (const g of gates) {
+    if (g.open > 0.9) continue;
+    const [lx, lz] = toLocalXZ(x - g.x, z - g.z, g.yaw);
+    if (Math.abs(lx) < 0.026 && Math.abs(lz) < 0.004 + c.r) return true;
+  }
   if (bottom < TOP + 0.004) {
     if ((!L || L.sandbox) && x * x + z * z > (RS - 0.015) ** 2) return true;
     for (const o of obstacles) if ((x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + 0.01) ** 2) return true;
@@ -1172,6 +1413,7 @@ function updateWalkers(dt) {
       continue;
     }
     c.bubble.visible = false;
+    if (c.carried) { c.body.rotation.z = Math.sin(T * 25) * 0.4; continue; }
     if (c.onFloor) { lostWalker(c, 'floor'); continue; }
     if (!c.resting) continue;
     const p = c.root.position, bottom = p.y - c.hy;
@@ -1206,7 +1448,7 @@ function updateWalkers(dt) {
     // Muss er warten? (Vordermann, Stoppschild, Hindernis, Fluss ohne Brücke)
     let why = '';
     for (const o of creatures) {
-      if (o === c || o.state !== 'walk' || !o.resting) continue;
+      if (o === c || o.state !== 'walk' || !o.resting || o.carried) continue;
       const ox = o.root.position.x - p.x, oz = o.root.position.z - p.z, od = Math.hypot(ox, oz);
       if (od < 0.024 && ox * dx + oz * dz > od * 0.5) { why = 'queue'; break; }
     }
@@ -1216,7 +1458,7 @@ function updateWalkers(dt) {
     }
     let sup = -Infinity;
     if (!why) {
-      if (blockedAt(c, nx, nz)) why = 'block';
+      if (blockedAt(c, nx, nz) && !blockedAt(c, p.x, p.z)) why = 'block';
       else {
         sup = support(c, nx, nz, bottom + 0.021);
         if (sup < bottom - 0.004 && inRiver(nx, nz, 0.006)) why = 'river';
@@ -1535,6 +1777,7 @@ cv.addEventListener('pointerdown', e => {
   const ray = rayFromEvent(e);
   const hb = raycaster.intersectObjects(buttons.map(b => b.cap), false)[0];
   if (hb) { pressButton(hb.object.userData.button); return; }
+  if (crowHit(ray.origin.clone(), ray.direction.clone())) { scareCrow(); return; }
   const h = raycastThing(ray.origin.clone(), ray.direction.clone());
   if (h) {
     controls.enabled = false;
@@ -1581,7 +1824,7 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && mode === 'wait' && autoPlace > 0 && --autoPlace === 0 && !placeInFront()) autoPlace = 2;
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  if (mode === 'placed') { updateThings(dt); if (L.sandbox) updateCreatures(dt); else updateWalkers(dt); }
+  if (mode === 'placed') { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
   updateConfetti(dt); updateHud();
   updateFx(dt);
   if (!renderer.xr.isPresenting) controls.update();
