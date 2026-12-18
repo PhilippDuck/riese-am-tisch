@@ -32,7 +32,7 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
 <div id="ui"><div id="panel">
   <button id="hide" class="sec" aria-label="Panel ausblenden">✕</button>
   <h1>Riese am Tisch</h1>
-  <p>Eine kleine Welt für deinen echten Tisch. Greif mit den Händen hinein, setz Ziele für die Wuschel und lass es regnen.</p>
+  <p>Eine kleine Welt für deinen echten Tisch. Räum mit den Händen den Weg frei, bau Brücken und bring die Wuschel nach Hause.</p>
   <div class="row">
     <button id="btnAR" disabled>AR starten</button>
     <button id="btnVR" class="sec" disabled>VR starten</button>
@@ -41,14 +41,15 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
   <details>
     <summary>Steuerung</summary>
     <ul>
-      <li><b>Kneifen</b> (Daumen + Zeigefinger): Welt platzieren, Klötze, Steine und Wuschel greifen und werfen</li>
-      <li><b>Zeigen und kurz halten</b> auf die Wiese: Ziel setzen, die Wuschel laufen hin</li>
+      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 5 Level, dann die Spielwiese.</li>
+      <li><b>Kneifen</b> (Daumen + Zeigefinger): Welt platzieren, Felsen, Klötze und Planken greifen und werfen</li>
+      <li><b>Zeigen und kurz halten</b> auf die Wiese: Stoppschild, die Wuschel warten davor (auf der Spielwiese: Ziel)</li>
       <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
       <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
-      <li><b>Knöpfe vorne von oben antippen</b>: Mehr!, Aufräumen, Debug. „Neu platzieren“ kurz gedrückt halten</li>
+      <li><b>Knöpfe vorne von oben antippen</b>: Neustart, Weiter, Debug. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
       <li><b>Debug</b> zeigt über jeder Hand die erkannte Geste, den Kneif-Abstand und die Fingerkrümmung</li>
       <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
-      <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Ziel, Taste R halten = Regen</li>
+      <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Stoppschild, Taste R halten = Regen</li>
     </ul>
   </details>
 </div></div>
@@ -128,10 +129,35 @@ const grass = new THREE.Mesh(new THREE.CylinderGeometry(R, R, 0.006, 9), mat(0x6
 grass.position.y = TOP - 0.003; world.add(grass);
 const platformMeshes = [base, grass];
 
-const obstacles = [];
-const pond = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4cc9f0, roughness: .15, metalness: .1 }));
-pond.position.set(0.07, TOP + 0.0008, -0.06); world.add(pond); platformMeshes.push(pond);
-obstacles.push({ x: 0.07, z: -0.06, r: 0.045 });
+const obstacles = [];          // statische Hindernisse (Bäume) {x,z,r}
+const rivers = [];             // Flüsse {x,z,a,w,len}
+let pathW = [];                // Weg-Wegpunkte [{x,z}]
+const levelG = new THREE.Group(); world.add(levelG);   // Deko, Weg, Flüsse, Höhle, Haus
+const RIVERBED = TOP - 0.010;
+
+function inRiver(x, z, margin = 0) {
+  for (const r of rivers) {
+    const dx = x - r.x, dz = z - r.z, c = Math.cos(r.a), s = Math.sin(r.a);
+    const u = dx * c + dz * s, v = -dx * s + dz * c;
+    if (Math.abs(u) < r.len / 2 && Math.abs(v) < r.w / 2 + margin) return true;
+  }
+  return false;
+}
+function groundAt(x, z) {
+  if (x * x + z * z > RS * RS) return -Infinity;
+  return inRiver(x, z) ? RIVERBED : TOP;
+}
+// Nächster Punkt auf dem Weg
+function nearestOnPath(x, z) {
+  let best = { d: Infinity, seg: 1, px: 0, pz: 0 };
+  for (let i = 0; i < pathW.length - 1; i++) {
+    const a = pathW[i], b = pathW[i + 1], vx = b.x - a.x, vz = b.z - a.z, L2 = vx * vx + vz * vz;
+    const t = clamp(((x - a.x) * vx + (z - a.z) * vz) / L2, 0, 1);
+    const px = a.x + vx * t, pz = a.z + vz * t, d = Math.hypot(x - px, z - pz);
+    if (d < best.d) best = { d, seg: i + 1, px, pz };
+  }
+  return best;
+}
 
 function makeTree(s) {
   const g = new THREE.Group();
@@ -140,25 +166,82 @@ function makeTree(s) {
   const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.035, 7), mat(0x3aa85c)); c2.position.y = 0.068;
   g.add(trunk, c1, c2); g.scale.setScalar(s); return g;
 }
-for (const [x, z] of [[-0.12, -0.10], [-0.155, 0.03], [0.145, 0.075], [-0.04, -0.165], [0.165, -0.05], [-0.09, 0.13]]) {
-  const t = makeTree(rand(0.85, 1.2)); t.position.set(x, TOP, z); t.rotation.y = rand(0, 6); world.add(t);
-  obstacles.push({ x, z, r: 0.016 });
-}
-
-function randomSpot(maxR = R * 0.72, clear = 0.014) {
-  for (let k = 0; k < 40; k++) {
+// Freie Stelle: nicht auf Bäumen, Flüssen oder (optional) dem Weg
+function randomSpot(maxR = R * 0.72, clear = 0.014, pathClear = 0) {
+  for (let k = 0; k < 60; k++) {
     const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * maxR;
     const x = Math.cos(a) * r, z = Math.sin(a) * r;
-    if (obstacles.every(o => (x - o.x) ** 2 + (z - o.z) ** 2 > (o.r + clear) ** 2)) return { x, z };
+    if (!obstacles.every(o => (x - o.x) ** 2 + (z - o.z) ** 2 > (o.r + clear) ** 2)) continue;
+    if (inRiver(x, z, clear)) continue;
+    if (pathClear && pathW.length > 1 && nearestOnPath(x, z).d < pathClear) continue;
+    return { x, z };
   }
   return { x: 0, z: 0 };
 }
-// Blumen
 const flowerCols = [0xffffff, 0xffd166, 0xff8fab, 0xcdb4db];
 const flowerGeo = new THREE.SphereGeometry(0.003, 6, 4);
-for (let i = 0; i < 26; i++) {
-  const s = randomSpot(R * 0.88, 0.006);
-  const f = new THREE.Mesh(flowerGeo, mat(flowerCols[i % 4])); f.position.set(s.x, TOP + 0.002, s.z); world.add(f);
+const pathMat = mat(0xc9a36b), riverMat = new THREE.MeshStandardMaterial({ color: 0x3fa7e0, roughness: .15, metalness: .1, transparent: true, opacity: .62, depthWrite: false });
+const bankMat = mat(0x7d5a3a);
+function buildDecor(nTrees, pathClear) {
+  for (let i = 0; i < nTrees; i++) {
+    const s = randomSpot(R * 0.85, 0.03, pathClear);
+    const t = makeTree(rand(0.85, 1.2)); t.position.set(s.x, TOP, s.z); t.rotation.y = rand(0, 6); levelG.add(t);
+    obstacles.push({ x: s.x, z: s.z, r: 0.016 });
+  }
+  for (let i = 0; i < 26; i++) {
+    const s = randomSpot(R * 0.88, 0.006, pathClear ? 0.02 : 0);
+    const f = new THREE.Mesh(flowerGeo, mat(flowerCols[i % 4])); f.position.set(s.x, TOP + 0.002, s.z); levelG.add(f);
+  }
+}
+function buildPath() {
+  for (let i = 0; i < pathW.length - 1; i++) {
+    const a = pathW[i], b = pathW[i + 1], L = Math.hypot(b.x - a.x, b.z - a.z);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(L, 0.032).rotateX(-Math.PI / 2), pathMat);
+    m.position.set((a.x + b.x) / 2, TOP + 0.0006, (a.z + b.z) / 2); m.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
+    levelG.add(m);
+    const j = new THREE.Mesh(new THREE.CircleGeometry(0.016, 16).rotateX(-Math.PI / 2), pathMat);
+    j.position.set(b.x, TOP + 0.0006, b.z); levelG.add(j);
+  }
+}
+function buildRiver(r) {
+  rivers.push(r);
+  const g = new THREE.Group(); g.position.set(r.x, 0, r.z); g.rotation.y = -r.a; levelG.add(g);
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(r.len, r.w).rotateX(-Math.PI / 2), riverMat); water.position.y = TOP + 0.0012; water.renderOrder = 2;
+  const bed = new THREE.Mesh(new THREE.PlaneGeometry(r.len, r.w).rotateX(-Math.PI / 2), mat(0x1d5b85)); bed.position.y = TOP + 0.0009;
+  g.add(bed, water);
+  for (const sgn of [-1, 1]) {
+    const bank = new THREE.Mesh(new THREE.BoxGeometry(r.len, 0.003, 0.004), bankMat); bank.position.set(0, TOP + 0.0015, sgn * (r.w / 2 + 0.002)); g.add(bank);
+  }
+  r.water = water;
+}
+// Höhle (Start A) und Haus (Ziel B)
+const caveAt = new THREE.Vector3(), homeAt = new THREE.Vector3();
+function buildCaveAndHome() {
+  const a = pathW[0], a2 = pathW[1], b = pathW[pathW.length - 1], b2 = pathW[pathW.length - 2];
+  caveAt.set(a.x, TOP, a.z); homeAt.set(b.x, TOP, b.z);
+  const cave = new THREE.Group(); cave.position.set(a.x, TOP, a.z); cave.rotation.y = Math.atan2(a2.x - a.x, a2.z - a.z); levelG.add(cave);
+  const arch = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.007, 6, 12, Math.PI), mat(0x8d939b)); arch.position.z = -0.008;
+  const back = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x7b8189)); back.position.z = -0.022; back.scale.set(1, 0.9, 0.7);
+  const hole = new THREE.Mesh(new THREE.CircleGeometry(0.016, 16, 0, Math.PI), new THREE.MeshBasicMaterial({ color: 0x1a1a22 })); hole.position.set(0, 0, -0.0075);
+  cave.add(arch, back, hole);
+  const lblA = letterSprite('A', '#8ecae6'); lblA.position.set(0, 0.05, -0.01); cave.add(lblA);
+  const home = new THREE.Group(); home.position.set(b.x, TOP, b.z); home.rotation.y = Math.atan2(b2.x - b.x, b2.z - b.z); levelG.add(home);
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.03), mat(0xfff1d6)); walls.position.set(0, 0.014, -0.016);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(0.031, 0.024, 4), mat(0xe76f51)); roof.rotation.y = Math.PI / 4; roof.position.set(0, 0.04, -0.016);
+  const door = new THREE.Mesh(new THREE.PlaneGeometry(0.012, 0.017), new THREE.MeshBasicMaterial({ color: 0x5a3a22 })); door.position.set(0, 0.0085, -0.0009);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.0008, 0.0008, 0.05, 5), mat(0x444444)); pole.position.set(0.02, 0.025, -0.002);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.014, 0.009), new THREE.MeshStandardMaterial({ color: 0xffd166, side: THREE.DoubleSide })); flag.position.set(0.027, 0.045, -0.002);
+  home.add(walls, roof, door, pole, flag);
+  const lblB = letterSprite('B', '#ffd166'); lblB.position.set(0, 0.072, -0.016); home.add(lblB);
+  homeFlag = flag;
+}
+let homeFlag = null;
+function letterSprite(ch, col) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128; const x = cv.getContext('2d');
+  x.fillStyle = 'rgba(14,20,28,0.85)'; x.beginPath(); x.arc(64, 64, 58, 0, Math.PI * 2); x.fill();
+  x.fillStyle = col; x.font = '800 84px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(ch, 64, 70);
+  const tx = new THREE.CanvasTexture(cv); tx.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx })); sp.scale.set(0.02, 0.02, 1); return sp;
 }
 
 // ---------- Text-Flächen ----------
@@ -212,10 +295,13 @@ const things = [], creatures = [];
 function addThing(root, o) {
   const t = Object.assign({ root, vel: new THREE.Vector3(), prevPos: new THREE.Vector3(), held: null, resting: false, onFloor: false, respawnT: 0, hl: -1 }, o);
   root.userData.thing = t; world.add(root); things.push(t);
-  dropIn(t, true); return t;
+  if (o.at) { t.home = o.at; delete t.at; }
+  dropIn(t, true);
+  t.home = null; // fällt es später vom Tisch, landet es irgendwo abseits vom Weg
+  return t;
 }
 const blockCols = [0xef476f, 0xffd166, 0x06d6a0, 0x118ab2, 0xf4a261, 0x9b5de5];
-function makeBlock(kind, color) {
+function makeBlock(kind, color, at) {
   let geo, hx, hy, hz;
   if (kind === 'cube') { geo = new THREE.BoxGeometry(0.03, 0.03, 0.03); hx = hy = hz = 0.015; }
   else if (kind === 'plank') { geo = new THREE.BoxGeometry(0.095, 0.012, 0.026); hx = 0.0475; hy = 0.006; hz = 0.013; }
@@ -223,7 +309,7 @@ function makeBlock(kind, color) {
   else { geo = new THREE.ConeGeometry(0.024, 0.03, 4); geo.rotateY(Math.PI / 4); hx = hz = 0.017; hy = 0.015; }
   const m = new THREE.Mesh(geo, mat(color));
   const root = new THREE.Group(); root.add(m);
-  return addThing(root, { kind: 'block', mats: [m.material], hx, hy, hz, r: Math.max(hx, hz) });
+  return addThing(root, { kind: 'block', mats: [m.material], hx, hy, hz, r: Math.max(hx, hz), at });
 }
 function makeRock() {
   const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.018, 0), mat(0x8d939b));
@@ -233,6 +319,13 @@ function makeRock() {
 }
 const creatureCols = [0xff8fab, 0x8ecae6, 0xffd166, 0xb8f2a0, 0xcdb4db, 0xffa94d];
 const WETC = new THREE.Color(0x5aa9ff);
+const bubbleMat = (() => {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d');
+  x.fillStyle = '#ffffff'; x.beginPath(); x.arc(32, 32, 28, 0, Math.PI * 2); x.fill();
+  x.fillStyle = '#e63946'; x.font = 'bold 44px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('!', 32, 35);
+  const tx = new THREE.CanvasTexture(cv); tx.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.SpriteMaterial({ map: tx, depthTest: false });
+})();
 const eyeGeo = new THREE.SphereGeometry(0.0032, 10, 8), pupilGeo = new THREE.SphereGeometry(0.0017, 8, 6);
 const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .3 }), pupilMat = new THREE.MeshBasicMaterial({ color: 0x15151a });
 function makeCreature(color) {
@@ -251,20 +344,32 @@ function makeCreature(color) {
   const c = addThing(root, {
     kind: 'creature', mats: [bm], bm, body, eyes, baseColor: new THREE.Color(color), wet: 0,
     hx: 0.012, hy: 0.011, hz: 0.012, r: 0.012, slot: creatures.length * 2.39996,
-    ai: { tx: 0, tz: 0, retarget: 0, pause: 0, phase: rand(0, 10), blink: rand(1, 4) }
+    ai: { tx: 0, tz: 0, retarget: 0, pause: 0, phase: rand(0, 10), blink: rand(1, 4) },
+    state: 'free', seg: 1, lane: rand(-0.005, 0.005), wait: 0, swimT: 0, homeT: 0
   });
+  const bubble = new THREE.Sprite(bubbleMat); bubble.scale.set(0.014, 0.014, 1); bubble.position.y = 0.03; bubble.visible = false;
+  root.add(bubble); c.bubble = bubble;
   creatures.push(c); return c;
 }
 function dropIn(t, quiet) {
-  const s = randomSpot();
-  t.root.position.set(s.x, TOP + rand(0.08, 0.2), s.z);
-  t.root.quaternion.setFromAxisAngle(UP, rand(0, Math.PI * 2));
+  const s = t.home || randomSpot(R * 0.72, 0.014, L && !L.sandbox ? 0.03 : 0);
+  t.root.position.set(s.x, s.y != null ? s.y : TOP + rand(0.08, 0.2), s.z);
+  t.root.quaternion.setFromAxisAngle(UP, t.home ? (t.home.yaw || 0) : rand(0, Math.PI * 2));
   t.vel.set(0, 0, 0); t.resting = false; t.onFloor = false;
   if (!quiet) tone(500, 900, 0.08, 'sine', 0.06);
 }
-['cube', 'cube', 'cube', 'cube', 'plank', 'plank', 'plank', 'pillar', 'pillar', 'roof'].forEach((k, i) => makeBlock(k, blockCols[i % blockCols.length]));
-for (let i = 0; i < 4; i++) makeRock();
-for (let i = 0; i < 6; i++) makeCreature(creatureCols[i]);
+function makeBoulder(at) {
+  const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.026, 0), mat(0x7f868f));
+  m.scale.set(1.1, 0.8, 1);
+  const root = new THREE.Group(); root.add(m);
+  return addThing(root, { kind: 'rock', mats: [m.material], hx: 0.027, hy: 0.0208, hz: 0.025, r: 0.027, at });
+}
+function removeThing(t) {
+  if (t.held) { t.held.held = null; t.held = null; }
+  world.remove(t.root);
+  const i = things.indexOf(t); if (i >= 0) things.splice(i, 1);
+  const k = creatures.indexOf(t); if (k >= 0) creatures.splice(k, 1);
+}
 
 // ---------- Effekte: Ziel, Regen ----------
 const beacon = { active: false, t: 0, pos: new THREE.Vector3() };
@@ -277,7 +382,10 @@ const bStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.008), new THREE.Mesh
 bStar.position.y = 0.15;
 beaconG.add(bRing, bBeam, bStar);
 function setBeacon(p) {
-  beacon.active = true; beacon.t = 9; beacon.pos.copy(p); beaconG.position.copy(p); beaconG.visible = true;
+  const stop = L && !L.sandbox;
+  bRing.material.color.setHex(stop ? 0xe63946 : 0xffd166); bStar.material.color.setHex(stop ? 0xe63946 : 0xffd166);
+  bStar.material.emissive.setHex(stop ? 0xb00020 : 0xffb703); bBeam.material.color.setHex(stop ? 0xff8a8a : 0xffe8a3);
+  beacon.active = true; beacon.t = stop ? 6 : 9; beacon.pos.copy(p); beaconG.position.copy(p); beaconG.visible = true;
   [523, 659, 784].forEach((f, i) => setTimeout(() => tone(f, f, 0.16, 'triangle', 0.1), i * 70));
 }
 
@@ -292,23 +400,129 @@ dropMesh.frustumCulled = false; world.add(dropMesh);
 const dpx = new Float32Array(DROPS), dpy = new Float32Array(DROPS).fill(-99), dpz = new Float32Array(DROPS);
 const dummy = new THREE.Object3D();
 
+// ---------- Level ----------
+// Weg: Wegpunkte von A nach B. Flüsse: x,z Mitte, a Fließrichtung (rad), w Breite, len Länge.
+const LEVELS = [
+  { name: 'Steine weg', tip: 'Räum die Felsbrocken vom Weg, damit die Wuschel nach Hause kommen.',
+    path: [[-0.165, 0.05], [0.165, -0.05]], boulders: [[-0.066, 0.02], [0.016, -0.005], [0.092, -0.028]], count: 5, par: 40 },
+  { name: 'Die Brücke', tip: 'Leg die Planke über den Fluss. Mit Zeigen setzt du ein Stoppschild.',
+    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: 0.03, z: 0, a: Math.PI / 2, w: 0.032, len: 0.36 }],
+    planks: [[-0.07, 0.11, 0.4]], boulders: [[-0.1, 0.004]], count: 6, par: 60 },
+  { name: 'Kurvenweg', tip: 'Ein Turm versperrt die Kurve. Bau ihn ab!',
+    path: [[-0.15, -0.12], [-0.03, -0.07], [0, 0.06], [0.15, 0.11]], towers: [[-0.015, -0.005, 3]],
+    boulders: [[-0.09, -0.095], [0.075, 0.085]], count: 6, par: 55 },
+  { name: 'Zwei Flüsse', tip: 'Zwei Flüsse, zwei Planken. Eine liegt unter einem Felsen.',
+    path: [[-0.17, 0.09], [0, 0.09], [0, -0.09], [0.17, -0.09]],
+    rivers: [{ x: -0.085, z: 0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }, { x: 0.085, z: -0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }],
+    planks: [[-0.08, -0.06, 0.2], [0.075, 0.06, -0.3]], boulders: [[0.075, 0.06, 0.06]], count: 6, par: 75 },
+  { name: 'Alles zusammen', tip: 'Felsen, Turm und Fluss. Diesmal sind es acht Wuschel und sie sind schneller.',
+    path: [[-0.16, -0.08], [-0.06, 0.08], [0.06, -0.08], [0.16, 0.08]],
+    rivers: [{ x: 0, z: 0, a: 0.6435, w: 0.032, len: 0.12 }],
+    boulders: [[-0.11, 0.0], [0.11, 0.0]], towers: [[-0.135, -0.04, 2]], planks: [[0.04, 0.15, 1.2]],
+    count: 8, interval: 1.4, par: 70 },
+  { name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
+];
+let L = null, levelIdx = 0;
+let progress = []; try { progress = JSON.parse(localStorage.getItem('riese-stars') || '[]'); } catch (e) {}
+
+function loadLevel(i) {
+  levelIdx = i; const def = LEVELS[i];
+  for (const inp of allInputs) release(inp);
+  while (things.length) removeThing(things[0]);
+  levelG.clear(); obstacles.length = 0; rivers.length = 0;
+  beacon.active = false; beaconG.visible = false;
+  pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
+  L = { def, sandbox: !!def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: def.count || 0, spawned: 0, spawnT: 1.2, done: false, stars: 0 };
+  if (L.sandbox) {
+    const pond = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4cc9f0, roughness: .15, metalness: .1 }));
+    pond.position.set(0.07, TOP + 0.0008, -0.06); levelG.add(pond);
+    obstacles.push({ x: 0.07, z: -0.06, r: 0.045 });
+    buildDecor(6, 0);
+    ['cube', 'cube', 'cube', 'cube', 'plank', 'plank', 'plank', 'pillar', 'pillar', 'roof'].forEach((k, n) => makeBlock(k, blockCols[n % blockCols.length]));
+    for (let n = 0; n < 4; n++) makeRock();
+    for (let n = 0; n < 6; n++) makeCreature(creatureCols[n]);
+  } else {
+    (def.rivers || []).forEach(r => buildRiver({ ...r }));
+    buildPath(); buildCaveAndHome(); buildDecor(7, 0.045);
+    (def.planks || []).forEach(([x, z, yaw]) => makeBlock('plank', 0xc8814a, { x, z, yaw, y: TOP + 0.01 }));
+    (def.towers || []).forEach(([x, z, n]) => { for (let k = 0; k < n; k++) makeBlock('cube', blockCols[k % 6], { x, z, yaw: 0, y: TOP + 0.016 + k * 0.032 }); });
+    (def.boulders || []).forEach(([x, z, y]) => makeBoulder({ x, z, yaw: rand(0, 6), y: TOP + (y || 0.03) }));
+  }
+  showHint('level');
+  tone(523, 784, 0.2, 'triangle', 0.08);
+}
+function nextLevel() { loadLevel((levelIdx + 1) % LEVELS.length); }
+function checkWin() {
+  if (L.done || L.saved < L.def.count) return;
+  L.done = true;
+  const par = L.def.par;
+  L.stars = (L.time <= par && L.splashes === 0) ? 3 : (L.time <= par * 1.6 ? 2 : 1);
+  progress[levelIdx] = Math.max(progress[levelIdx] || 0, L.stars);
+  try { localStorage.setItem('riese-stars', JSON.stringify(progress)); } catch (e) {}
+  [523, 659, 784, 1047].forEach((f, k) => setTimeout(() => tone(f, f, 0.22, 'triangle', 0.12), k * 110));
+  burstConfetti(homeAt);
+  showHint('won');
+}
+
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
-makeButton(-0.09, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); else things.forEach(t => dropIn(t, true)); }, 0.6);
-makeButton(-0.03, 0xffd166, 'Mehr!', () => {
-  for (let i = 0; i < 2; i++) if (creatures.length < 16) makeCreature(creatureCols[creatures.length % creatureCols.length]);
-  const kinds = ['cube', 'plank', 'pillar', 'roof'];
-  for (let i = 0; i < 2; i++) if (things.length - creatures.length < 30) makeBlock(kinds[Math.floor(Math.random() * 4)], blockCols[Math.floor(Math.random() * 6)]);
-});
-makeButton(0.03, 0xff8fab, 'Aufräumen', () => things.forEach(t => { if (t.held) { t.held.held = null; t.held = null; } dropIn(t, true); }));
+makeButton(-0.09, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
+makeButton(-0.03, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
+const nextBtn = makeButton(0.03, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && (L.done || L.sandbox)) ? 0 : 1.0);
 makeButton(0.09, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
 
-// ---------- Hinweis-Tafel, Fadenkreuz ----------
+// ---------- Hinweis-Tafel, HUD, Konfetti ----------
 const hint = textPlane(0.42, 0.17, 1024); hint.visible = false; scene.add(hint);
 let hintT = 0;
+const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const starStr = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function showHint(kind) {
-  if (kind === 'placing') { hint.userData.draw(['Welt platzieren', 'Schau auf eine Tischfläche', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Controller: Trigger']); hintT = Infinity; }
-  else { hint.userData.draw(['Riese am Tisch', 'Kneifen: Klötze, Steine und Wuschel greifen und werfen', 'Zeigen und kurz halten: Ziel für die Wuschel', 'Flache Hand über der Welt: Regenwolke', 'Beide Hände ins Leere kneifen: drehen, zoomen, schieben', 'Knöpfe vorne von oben antippen']); hintT = 30; }
+  if (kind === 'placing') { hint.userData.draw(['Welt platzieren', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Controller: Trigger']); hintT = Infinity; return; }
+  const d = L.def;
+  if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Platscher: ${L.splashes}`, '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
+  if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
+  else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, 'Kneifen: Felsen und Klötze greifen und wegwerfen', 'Zeigen und kurz halten: Stoppschild auf den Weg', `Alle ${d.count} Wuschel von A nach B bringen`]);
+  hintT = 14;
+}
+const hud = textPlane(0.3, 0.05, 1024); world.add(hud); hud.position.set(0, TOP + 0.17, -R - 0.02);
+let hudText = '';
+function updateHud() {
+  let lines;
+  if (L.sandbox) lines = ['Spielwiese', '„Weiter“ = zurück zu Level 1'];
+  else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
+  else lines = [`Level ${levelIdx + 1}/${LEVELS.length - 1} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Platscher ${L.splashes}`];
+  const txt = lines.join('|');
+  if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
+}
+const CONF = 90;
+const confMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.004, 0.006), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), CONF);
+confMesh.frustumCulled = false; confMesh.visible = false; world.add(confMesh);
+const conf = Array.from({ length: CONF }, () => ({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), life: 0 }));
+const confCols = [0xffd166, 0xef476f, 0x06d6a0, 0x118ab2, 0xffffff, 0x9b5de5];
+conf.forEach((c, k) => confMesh.setColorAt(k, new THREE.Color(confCols[k % confCols.length])));
+function burstConfetti(at) {
+  for (const c of conf) {
+    c.p.set(at.x, TOP + 0.05, at.z);
+    c.v.set(rand(-0.25, 0.25), rand(0.35, 0.7), rand(-0.25, 0.25));
+    c.r.set(rand(0, 6), rand(0, 6), rand(0, 6)); c.life = rand(1.8, 2.8);
+  }
+  confMesh.visible = true;
+}
+function updateConfetti(dt) {
+  if (!confMesh.visible) return;
+  let any = false;
+  conf.forEach((c, k) => {
+    if (c.life > 0) {
+      c.life -= dt; any = true;
+      c.v.y -= 1.2 * dt; c.v.multiplyScalar(1 - dt * 1.5); c.p.addScaledVector(c.v, dt);
+      if (c.p.y < TOP + 0.001) { c.p.y = TOP + 0.001; c.v.set(0, 0, 0); }
+      c.r.x += dt * 8; c.r.y += dt * 5;
+    }
+    dummy.position.copy(c.p); dummy.rotation.copy(c.r); dummy.scale.setScalar(c.life > 0 ? 1 : 0); dummy.updateMatrix();
+    confMesh.setMatrixAt(k, dummy.matrix);
+  });
+  confMesh.instanceMatrix.needsUpdate = true;
+  if (!any) confMesh.visible = false;
 }
 const reticle = new THREE.Mesh(new THREE.RingGeometry(0.07, 0.085, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85 }));
 reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
@@ -473,6 +687,7 @@ const raycaster = new THREE.Raycaster();
 function nearestThing(p) {
   let best = null, bd = Infinity; const s = world.scale.x;
   for (const t of things) {
+    if (t.kind === 'creature' && L && !L.sandbox) continue;
     t.root.getWorldPosition(V2);
     const d = V2.distanceTo(p) - t.r * s;
     if (d < 0.028 && d < bd) { bd = d; best = t; }
@@ -481,7 +696,7 @@ function nearestThing(p) {
 }
 function raycastThing(o, d) {
   raycaster.set(o, d); raycaster.far = 5;
-  const hits = raycaster.intersectObjects(things.map(t => t.root), true);
+  const hits = raycaster.intersectObjects(things.filter(t => !(t.kind === 'creature' && L && !L.sandbox)).map(t => t.root), true);
   for (const h of hits) {
     let ob = h.object;
     while (ob && !ob.userData.thing) ob = ob.parent;
@@ -656,12 +871,13 @@ function updateButtons(dt) {
     }
     if (above) b.armed = true;
     if (!touching && !above) b.armed = false;
+    const need = typeof b.hold === 'function' ? b.hold() : b.hold;
     if (touching && b.armed && b.cool <= 0) {
-      if (b.hold > 0) {
+      if (need > 0) {
         b.holdT += dt; b.ring.visible = true;
         b.ring.geometry.dispose();
-        b.ring.geometry = new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, Math.PI * 2 * Math.min(1, b.holdT / b.hold)).rotateX(-Math.PI / 2);
-        if (b.holdT >= b.hold) { pressButton(b); buzz(who); b.armed = false; b.holdT = 0; b.ring.visible = false; b.cool = 1.5; }
+        b.ring.geometry = new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, Math.PI * 2 * Math.min(1, b.holdT / need)).rotateX(-Math.PI / 2);
+        if (b.holdT >= need) { pressButton(b); buzz(who); b.armed = false; b.holdT = 0; b.ring.visible = false; b.cool = 1.5; }
       } else if (!b.pressed) { pressButton(b); buzz(who); b.armed = false; b.cool = 1.2; }
     } else { b.holdT = 0; b.ring.visible = false; }
     b.pressed = touching;
@@ -701,11 +917,21 @@ function updateInteractions(dt) {
 }
 
 // ---------- Physik ----------
+const FOOT = [[0.8, 0], [-0.8, 0], [0, 0.8], [0, -0.8]];
 function support(t, x, z, maxTop) {
-  let s = -Infinity;
-  if (x * x + z * z < RS * RS) s = TOP;
+  let s = groundAt(x, z);
+  if (t.kind !== 'creature' && s < TOP) {
+    // Fußabdruck: liegt ein Ende auf festem Boden, trägt der Boden (z. B. Planke über dem Fluss)
+    E1.setFromQuaternion(t.root.quaternion, 'YXZ');
+    const c = Math.cos(E1.y), sn = Math.sin(E1.y);
+    for (const [ux, uz] of FOOT) {
+      const lx = ux * t.hx, lz = uz * t.hz;
+      s = Math.max(s, groundAt(x + lx * c + lz * sn, z - lx * sn + lz * c));
+    }
+  }
   for (const o of things) {
     if (o === t || o.held || o.onFloor) continue;
+    if (o.kind === 'creature' && L && !L.sandbox) continue; // im Level liegt nichts auf den Wuscheln
     const top = o.root.position.y + o.hy;
     if (top > maxTop + 0.004 || top <= s) continue;
     V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
@@ -746,12 +972,12 @@ function updateThings(dt) {
 function blockedAt(c, x, z) {
   const bottom = c.root.position.y - c.hy;
   if (bottom < TOP + 0.004) {
-    if (x * x + z * z > (RS - 0.015) ** 2) return true;
+    if ((!L || L.sandbox) && x * x + z * z > (RS - 0.015) ** 2) return true;
     for (const o of obstacles) if ((x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + 0.01) ** 2) return true;
   }
   for (const o of things) {
     if (o === c || o.held || o.onFloor || o.kind === 'creature') continue;
-    if (o.root.position.y + o.hy <= bottom + 0.006) continue;
+    if (o.root.position.y + o.hy <= bottom + (L && !L.sandbox ? 0.021 : 0.006)) continue; // flache Dinge (Planken) kann man betreten
     if (o.root.position.y - o.hy > c.root.position.y + c.hy) continue;
     V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
     if (Math.abs(V3.x) < o.hx + c.r * 0.8 && Math.abs(V3.z) < o.hz + c.r * 0.8) return true;
@@ -833,6 +1059,111 @@ function updateCreatures(dt) {
       c.body.position.y *= 0.8; c.body.rotation.y *= 0.9;
       const br = 1 + Math.sin(a.phase * 3) * 0.03; c.body.scale.set(1, br, 1);
     }
+  }
+}
+
+// ---------- Level-Modus: Wuschel laufen den Weg von A nach B ----------
+function spawnWalker() {
+  const c = makeCreature(creatureCols[L.spawned++ % creatureCols.length]);
+  c.state = 'walk'; c.seg = 1;
+  const a = pathW[0], b = pathW[1];
+  c.root.position.set(caveAt.x, TOP + c.hy, caveAt.z); c.resting = true; c.vel.set(0, 0, 0);
+  c.root.quaternion.setFromAxisAngle(UP, Math.atan2(b.x - a.x, b.z - a.z));
+  c.popT = 0.3; c.body.scale.setScalar(0.2);
+  tone(600, 900, 0.08, 'sine', 0.05);
+}
+function lostWalker(c, why) {
+  L.splashes++; removeThing(c); L.toSpawn++;
+  if (why === 'water') tone(260, 90, 0.35, 'sine', 0.14); else tone(300, 150, 0.3, 'triangle', 0.1);
+}
+function updateWalkers(dt) {
+  if (!L.done) L.time += dt;
+  L.spawnT -= dt;
+  if (L.toSpawn > 0 && L.spawnT <= 0) {
+    const free = creatures.every(o => o.state === 'home' || Math.hypot(o.root.position.x - caveAt.x, o.root.position.z - caveAt.z) > 0.026);
+    if (free) { spawnWalker(); L.toSpawn--; L.spawnT = L.def.interval || 1.8; }
+  }
+  for (const c of [...creatures]) {
+    const a = c.ai; a.phase += dt;
+    c.wet = Math.max(0, c.wet - dt * 0.2);
+    c.bm.color.copy(c.baseColor).lerp(WETC, c.wet * 0.6);
+    a.blink -= dt;
+    const blinkS = a.blink < 0.12 ? 0.15 : 1; if (a.blink < 0) a.blink = rand(2, 5);
+    c.eyes.scale.set(1, blinkS, 1);
+    if (c.popT > 0) { c.popT -= dt; c.body.scale.setScalar(1 - Math.max(0, c.popT) / 0.3 * 0.8); }
+    else c.body.scale.set(1, 1 + Math.sin(a.phase * 3) * 0.02, 1);
+    if (c.state === 'home') { c.homeT += dt; c.root.scale.setScalar(Math.max(0.01, 1 - c.homeT / 0.35)); if (c.homeT > 0.35) removeThing(c); continue; }
+    if (c.state === 'swim') {
+      c.swimT += dt; c.bubble.visible = false; c.wet = 1;
+      c.body.rotation.z = Math.sin(T * 12) * 0.4; c.body.position.y = Math.sin(T * 8) * 0.002;
+      if (c.swimT > 1.5) lostWalker(c, 'water');
+      continue;
+    }
+    c.bubble.visible = false;
+    if (c.onFloor) { lostWalker(c, 'floor'); continue; }
+    if (!c.resting) continue;
+    const p = c.root.position, bottom = p.y - c.hy;
+    if (bottom < TOP - 0.004 && inRiver(p.x, p.z)) { c.state = 'swim'; c.swimT = 0; tone(500, 200, 0.2, 'sine', 0.1); continue; }
+
+    // Ziel: nächster Wegpunkt (mit kleinem Seitenversatz), oder zurück auf den Weg
+    let tx, tz;
+    const np = nearestOnPath(p.x, p.z);
+    if (np.d > 0.02) { tx = np.px; tz = np.pz; c.seg = np.seg; }
+    else {
+      c.seg = Math.min(c.seg, pathW.length - 1);
+      const w = pathW[c.seg], w0 = pathW[c.seg - 1];
+      const sx = w.x - w0.x, sz = w.z - w0.z, sl = Math.hypot(sx, sz) || 1;
+      const last = c.seg === pathW.length - 1;
+      tx = w.x + (last ? 0 : -sz / sl * c.lane); tz = w.z + (last ? 0 : sx / sl * c.lane);
+      if (Math.hypot(tx - p.x, tz - p.z) < 0.006) {
+        if (last) {
+          c.state = 'home'; c.homeT = 0; L.saved++;
+          tone(784, 1175, 0.18, 'triangle', 0.1);
+          if (homeFlag) homeFlag.userData.wave = 1;
+          checkWin();
+        } else c.seg++;
+        continue;
+      }
+    }
+    let dx = tx - p.x, dz = tz - p.z; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+    const rainHere = rain.vis > 0.5 && Math.hypot(p.x - rain.x, p.z - rain.z) < 0.075;
+    if (rainHere) c.wet = Math.min(1, c.wet + dt * 3);
+    const step = Math.min(0.045 * (rainHere ? 1.7 : 1) * dt, dl);
+    const nx = p.x + dx * step, nz = p.z + dz * step;
+
+    // Muss er warten? (Vordermann, Stoppschild, Hindernis, Fluss ohne Brücke)
+    let why = '';
+    for (const o of creatures) {
+      if (o === c || o.state !== 'walk' || !o.resting) continue;
+      const ox = o.root.position.x - p.x, oz = o.root.position.z - p.z, od = Math.hypot(ox, oz);
+      if (od < 0.024 && ox * dx + oz * dz > od * 0.5) { why = 'queue'; break; }
+    }
+    if (!why && beacon.active) {
+      const dn = Math.hypot(nx - beacon.pos.x, nz - beacon.pos.z);
+      if (dn < 0.026 && dn < Math.hypot(p.x - beacon.pos.x, p.z - beacon.pos.z)) why = 'stop';
+    }
+    let sup = -Infinity;
+    if (!why) {
+      if (blockedAt(c, nx, nz)) why = 'block';
+      else {
+        sup = support(c, nx, nz, bottom + 0.021);
+        if (sup < bottom - 0.004 && inRiver(nx, nz, 0.006)) why = 'river';
+      }
+    }
+    E1.setFromQuaternion(c.root.quaternion, 'YXZ');
+    c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(dx, dz), Math.min(1, dt * 10)));
+    if (why) {
+      c.wait += dt;
+      const problem = why === 'block' || why === 'river';
+      c.bubble.visible = problem && c.wait > 0.5;
+      if (problem && c.wait > 0.5 && !c.warned) { c.warned = true; tone(700, 520, 0.09, 'square', 0.025); }
+      c.body.position.y *= 0.8;
+      continue;
+    }
+    c.wait = 0; c.warned = false;
+    p.x = nx; p.z = nz;
+    if (sup >= bottom - 0.004) p.y = sup + c.hy; else c.resting = false;
+    c.body.position.y = Math.abs(Math.sin(a.phase * (rainHere ? 26 : 18))) * 0.005;
   }
 }
 
@@ -1002,6 +1333,16 @@ function updateFx(dt) {
     bStar.rotation.y += dt * 2; bStar.position.y = 0.15 + Math.sin(T * 3) * 0.006;
     if (beacon.t <= 0) { beacon.active = false; beaconG.visible = false; }
   }
+  // Weiter-Knopf leuchtet, wenn das Level geschafft ist
+  nextBtn.cap.material.emissiveIntensity = L.done ? 0.6 + 0.5 * Math.sin(T * 6) : 0.3;
+  // Fahne am Haus flattert kurz, wenn ein Wuschel ankommt
+  if (homeFlag && homeFlag.userData.wave > 0) { homeFlag.userData.wave -= dt; homeFlag.rotation.y = Math.sin(T * 20) * 0.5 * homeFlag.userData.wave; }
+  // HUD dreht sich zur Kamera
+  (renderer.xr.isPresenting ? renderer.xr.getCamera() : camera).getWorldPosition(camPos);
+  hud.getWorldPosition(V3);
+  world.worldToLocal(V4.set(camPos.x, V3.y, camPos.z));
+  hud.lookAt(world.localToWorld(V4));
+  hud.visible = mode === 'placed';
   // Knopfkappen
   for (const b of buttons) { b.push = Math.max(0, b.push - dt * 4); b.cap.position.y = TOP + 0.005 - 0.004 * (b.pressed ? 1 : b.push); }
   // Tisch in VR/Desktop
@@ -1125,6 +1466,8 @@ cv.addEventListener('pointerleave', () => { mouseLocal = null; });
 addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') { desktopRain = true; initAudio(); } });
 addEventListener('keyup', e => { if (e.key === 'r' || e.key === 'R') desktopRain = false; });
 
+loadLevel(0);
+
 // ---------- Hauptschleife ----------
 const clock = new THREE.Clock();
 renderer.setAnimationLoop((time, frame) => {
@@ -1136,7 +1479,8 @@ renderer.setAnimationLoop((time, frame) => {
   readInputs(dt);
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  if (mode === 'placed') { updateThings(dt); updateCreatures(dt); }
+  if (mode === 'placed') { updateThings(dt); if (L.sandbox) updateCreatures(dt); else updateWalkers(dt); }
+  updateConfetti(dt); updateHud();
   updateFx(dt);
   if (!renderer.xr.isPresenting) controls.update();
   renderer.render(scene, camera);
