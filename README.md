@@ -1,3 +1,7 @@
 # Riese am Tisch
 
-WebXR-Demo (AR + Handtracking) für die Meta Quest. Im Quest-Browser öffnen und „AR starten“ wählen.
+WebXR-Demo (AR + Handtracking) für die Meta Quest.
+
+**▶ Demo öffnen: https://philippduck.github.io/riese-am-tisch/**
+
+Im Quest-Browser öffnen, „AR starten“ wählen und die Controller weglegen.
