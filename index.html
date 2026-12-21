@@ -2263,7 +2263,10 @@ function updateFx(dt) {
     if (!inp.meshReady) {
       inp.handModel.traverse(o => { if (o.isMesh) { o.material = inp.ghostMat; o.renderOrder = 30; o.frustumCulled = false; inp.meshReady = true; } });
     }
-    const showHand = inp.active && inp.kind === 'hand';
+    // Nur zeigen, wenn das Handgelenk gerade wirklich erkannt wird. Sonst bliebe das Modell in seiner
+    // Ruhelage am Ursprung stehen (sah aus wie ein grünes Ding dort, wo der Kopf beim Start war).
+    const wj = inp.hand && inp.hand.joints && inp.hand.joints['wrist'];
+    const showHand = inp.active && inp.kind === 'hand' && !!wj && wj.visible && inp.lost === 0;
     inp.handModel.visible = showHand && inp.meshReady;
     const useSkel = showHand && !inp.meshReady && inp.lost === 0;
     inp.skel.sph.visible = inp.skel.cyl.visible = useSkel;
