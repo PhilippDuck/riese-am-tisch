@@ -39,6 +39,11 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
   </div>
   <p id="status">Prüfe WebXR …</p>
   <details>
+    <summary>Fortschritt</summary>
+    <p>Löscht alle Sterne. Danach ist nur Level 1 offen. Im Spiel geht das auch: in der Weltauswahl den roten Knopf „Alles löschen“ 3 Sekunden halten.</p>
+    <button id="btnReset" class="sec">Fortschritt löschen</button>
+  </details>
+  <details>
     <summary>Steuerung</summary>
     <ul>
       <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
@@ -258,6 +263,7 @@ function textPlane(w, h, px = 1024) {
   const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
   mesh.renderOrder = 10;
+  Object.assign(mesh.userData, { ctx, tex, cw, ch });
   mesh.userData.draw = (lines) => {
     ctx.clearRect(0, 0, cw, ch);
     ctx.fillStyle = 'rgba(14,20,28,0.84)';
@@ -660,7 +666,7 @@ const LEVELS = [
     tip: 'Diese Platte braucht zwei Dinge übereinander. Die Klötze vom Turm passen gut.',
     path: [[-0.17, 0.06], [0, -0.04], [0.17, 0.06]], gates: [{ seg: 2, t: 0.55, plate: [0, 0.11], need: 2 }],
     towers: [[-0.085, 0.01, 2]], count: 6, par: 55 },
-  { id: 'regen', name: 'Regenmacher', neu: 'Regen', how: 'Flache Hand über der Welt, Handfläche nach unten = Regenwolke',
+  { id: 'regen', name: 'Regenmacher', neu: 'Regen', how: 'Flache Hand über die Welt halten, Handfläche nach unten',
     tip: 'Kein Brett weit und breit. Lass es über dem Samen am Ufer regnen, bis die Ranke drüben ist.',
     path: [[-0.17, 0.02], [0.17, 0.02]], rivers: [{ x: 0.02, z: 0.02, a: Math.PI / 2, w: 0.04, len: 0.36 }],
     vines: [{ x: 0.02, z: 0.02 }], boulders: [[-0.1, 0.025]], count: 6, par: 50 },
@@ -668,7 +674,7 @@ const LEVELS = [
     tip: 'Nur eine Planke für zwei Flüsse. Halte die Wuschel mit dem Stoppschild auf, bevor du die Planke umlegst.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.065, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
     planks: [[-0.003, 0.11, 1.2]], count: 6, par: 70 },
-  { id: 'muehle', name: 'Die Mühle', neu: 'Mühlrad', how: 'Regen aufs Mühlrad senkt die Zugbrücke, ohne Regen geht sie wieder hoch',
+  { id: 'muehle', name: 'Die Mühle', neu: 'Mühlrad', how: 'Regen aufs Rad senkt die Brücke, ohne Regen geht sie hoch',
     tip: 'Lass es aufs Mühlrad regnen. Mit dem Stoppschild schickst du die Wuschel erst los, wenn die Brücke unten ist.',
     path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
     mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 6, par: 60 },
@@ -764,8 +770,116 @@ const menuBtn = makeButton(-0.06, 0xf4a261, 'Menü', () => openMenu(menu === 'le
 const restartBtn = makeButton(0, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
 const nextBtn = makeButton(0.06, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && (L.done || L.sandbox)) ? 0 : 1.0);
 makeButton(0.12, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
+const resetBtn = makeButton(0, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
 
 // ---------- Hinweis-Tafel, HUD, Konfetti ----------
+// ---------- Neu-Karte: stellt die neue Idee eines Levels mit Symbol vor ----------
+// Symbole werden selbst gezeichnet (keine Emoji, die sehen je nach Gerät anders aus)
+const ICONS = {
+  steine(c) { // Fels und greifende Finger
+    ic_rock(c, 0, 18, 30);
+    c.strokeStyle = '#ffd7b5'; c.lineWidth = 12; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(-46, -46); c.quadraticCurveTo(-36, -14, -16, -12); c.stroke();
+    c.beginPath(); c.moveTo(46, -50); c.quadraticCurveTo(38, -16, 16, -12); c.stroke();
+  },
+  turm(c) { // Turm aus Klötzen, oberster wird abgehoben
+    [['#ef476f', 30], ['#06d6a0', -2]].forEach(([col, y]) => ic_box(c, -6, y, 30, col));
+    ic_box(c, 22, -48, 30, '#ffd166', -0.3);
+    ic_arrow(c, 4, -30, 18, -52);
+  },
+  bruecke(c) { ic_river(c); ic_plank(c, 0, 0, 0); },
+  zweifluesse(c) { // Planke unter dem Fels, Lupe
+    ic_plank(c, -6, 16, -0.25); ic_rock(c, -10, 6, 26);
+    c.strokeStyle = '#eef2f6'; c.lineWidth = 8; c.beginPath(); c.arc(26, -22, 20, 0, Math.PI * 2); c.stroke();
+    c.lineWidth = 11; c.lineCap = 'round'; c.beginPath(); c.moveTo(40, -8); c.lineTo(56, 8); c.stroke();
+  },
+  tor(c) { ic_plate(c, -18, 34); ic_rock(c, -18, 14, 20); ic_gate(c, 34, 10, true); },
+  schwer(c) {
+    ic_plate(c, -14, 40); ic_box(c, -14, 22, 26, '#ef476f'); ic_box(c, -14, -4, 26, '#06d6a0');
+    [[-44, 50], [16, 50]].forEach(([x, y]) => { c.fillStyle = '#4ade80'; c.beginPath(); c.arc(x, y, 7, 0, Math.PI * 2); c.fill(); });
+    ic_gate(c, 42, 4, true);
+  },
+  regen(c) { // Wolke, Tropfen, Ranke
+    ic_cloud(c, 0, -34); ic_drops(c, 0, -6);
+    c.strokeStyle = '#4caf50'; c.lineWidth = 8; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(-40, 56); c.bezierCurveTo(-10, 40, 10, 62, 44, 44); c.stroke();
+    c.fillStyle = '#6fbf5a'; c.beginPath(); c.ellipse(4, 46, 10, 5, -0.5, 0, Math.PI * 2); c.fill();
+  },
+  stopp(c) { // Stoppschild
+    c.fillStyle = '#e63946'; c.beginPath();
+    for (let k = 0; k < 8; k++) { const a = Math.PI / 8 + k * Math.PI / 4; c.lineTo(Math.cos(a) * 52, Math.sin(a) * 52); }
+    c.closePath(); c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 6; c.stroke();
+    c.fillStyle = '#fff'; c.font = '800 25px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('STOPP', 0, 2);
+  },
+  muehle(c) { // Mühlrad mit Regen
+    ic_cloud(c, -14, -44, 0.7); ic_drops(c, -14, -24, 0.7);
+    c.strokeStyle = '#8b5a2b'; c.lineWidth = 7; c.beginPath(); c.arc(10, 22, 32, 0, Math.PI * 2); c.stroke();
+    for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; c.beginPath(); c.moveTo(10, 22); c.lineTo(10 + Math.cos(a) * 40, 22 + Math.sin(a) * 40); c.stroke(); }
+    c.fillStyle = '#5a3d22'; c.beginPath(); c.arc(10, 22, 8, 0, Math.PI * 2); c.fill();
+  },
+  kraehe(c) { // Krähe und Hand
+    c.fillStyle = '#1f2329';
+    c.beginPath(); c.ellipse(0, 6, 30, 18, -0.15, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.moveTo(-10, 0); c.lineTo(-52, -40); c.lineTo(8, -8); c.fill();
+    c.beginPath(); c.arc(30, -6, 13, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#f4a261'; c.beginPath(); c.moveTo(40, -10); c.lineTo(58, -4); c.lineTo(40, 0); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(33, -9, 3.5, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#ffd166'; c.lineWidth = 5; c.lineCap = 'round';
+    [[-40, 44, -52, 56], [0, 40, 0, 58], [40, 44, 52, 56]].forEach(([a, b, d, e]) => { c.beginPath(); c.moveTo(a, b); c.lineTo(d, e); c.stroke(); });
+  }
+};
+function ic_rock(c, x, y, r) {
+  c.fillStyle = '#9aa3ad'; c.beginPath();
+  [0, 1.1, 2.0, 3.0, 3.9, 5.0].forEach((a, k) => { const rr = r * (k % 2 ? 0.9 : 1.05); c.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.85); });
+  c.closePath(); c.fill(); c.fillStyle = 'rgba(255,255,255,0.25)'; c.beginPath(); c.ellipse(x - r * 0.3, y - r * 0.35, r * 0.35, r * 0.18, -0.3, 0, Math.PI * 2); c.fill();
+}
+function ic_box(c, x, y, s, col, rot = 0) {
+  c.save(); c.translate(x, y); c.rotate(rot); c.fillStyle = col; c.fillRect(-s / 2, -s / 2, s, s);
+  c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = 3; c.strokeRect(-s / 2, -s / 2, s, s); c.restore();
+}
+function ic_arrow(c, x1, y1, x2, y2) {
+  c.strokeStyle = '#eef2f6'; c.lineWidth = 5; c.lineCap = 'round'; c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
+  const a = Math.atan2(y2 - y1, x2 - x1); c.beginPath(); c.moveTo(x2, y2);
+  c.lineTo(x2 - 12 * Math.cos(a - 0.5), y2 - 12 * Math.sin(a - 0.5)); c.moveTo(x2, y2); c.lineTo(x2 - 12 * Math.cos(a + 0.5), y2 - 12 * Math.sin(a + 0.5)); c.stroke();
+}
+function ic_river(c) { c.fillStyle = '#3a86c8'; c.fillRect(-18, -60, 36, 120); c.fillStyle = 'rgba(255,255,255,0.35)'; c.fillRect(-6, -50, 4, 22); c.fillRect(4, 18, 4, 22); }
+function ic_plank(c, x, y, rot) { c.save(); c.translate(x, y); c.rotate(rot); c.fillStyle = '#c98b4b'; c.fillRect(-48, -11, 96, 22); c.strokeStyle = '#8b5a2b'; c.lineWidth = 3; c.strokeRect(-48, -11, 96, 22); c.beginPath(); c.moveTo(-16, -11); c.lineTo(-16, 11); c.moveTo(16, -11); c.lineTo(16, 11); c.stroke(); c.restore(); }
+function ic_plate(c, x, y) { c.fillStyle = '#c8ccd2'; c.beginPath(); c.ellipse(x, y, 30, 11, 0, 0, Math.PI * 2); c.fill(); c.strokeStyle = '#7b8490'; c.lineWidth = 3; c.stroke(); }
+function ic_gate(c, x, y, open) {
+  c.fillStyle = '#5a3d22'; c.fillRect(x - 20, y - 34, 7, 58); c.fillRect(x + 13, y - 34, 7, 58); c.fillRect(x - 20, y - 38, 40, 8);
+  if (open) { c.fillStyle = 'rgba(74,222,128,0.9)'; c.font = '800 26px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('✓', x, y + 2); }
+}
+function ic_cloud(c, x, y, s = 1) { c.fillStyle = '#e5ecf3'; [[-22, 4, 18], [0, -6, 24], [24, 4, 17], [4, 8, 18]].forEach(([dx, dy, r]) => { c.beginPath(); c.arc(x + dx * s, y + dy * s, r * s, 0, Math.PI * 2); c.fill(); }); }
+function ic_drops(c, x, y, s = 1) { c.fillStyle = '#6cb4ee'; [[-18, 0], [2, 10], [20, 0], [-8, 22], [12, 24]].forEach(([dx, dy]) => { c.beginPath(); c.ellipse(x + dx * s, y + dy * s, 3.5 * s, 7 * s, 0, 0, Math.PI * 2); c.fill(); }); }
+function wrapText(c, text, maxW) {
+  const words = text.split(' '), lines = []; let cur = '';
+  for (const w of words) { const t = cur ? cur + ' ' + w : w; if (c.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; }
+  if (cur) lines.push(cur); return lines;
+}
+// Karte: links Symbol, rechts „NEU“, Name der Idee, wie es geht, Aufgabe des Levels
+function drawIntroCard(mesh, d, num) {
+  const { ctx: c, tex, cw, ch } = mesh.userData;
+  c.clearRect(0, 0, cw, ch);
+  c.fillStyle = 'rgba(14,20,28,0.9)'; c.beginPath(); c.roundRect ? c.roundRect(0, 0, cw, ch, 44) : c.rect(0, 0, cw, ch); c.fill();
+  c.strokeStyle = 'rgba(255,209,102,0.55)'; c.lineWidth = 5; c.beginPath(); c.roundRect ? c.roundRect(3, 3, cw - 6, ch - 6, 42) : c.rect(3, 3, cw - 6, ch - 6); c.stroke();
+  // Symbol
+  const S = ch - 70, ix = 35 + S / 2, iy = ch / 2;
+  c.fillStyle = '#2b3a4a'; c.beginPath(); c.arc(ix, iy, S / 2, 0, Math.PI * 2); c.fill();
+  c.save(); c.translate(ix, iy); c.scale(S / 150, S / 150); (ICONS[d.id] || ICONS.steine)(c); c.restore();
+  // Text
+  const x0 = 35 + S + 40, w = cw - x0 - 40;
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.font = '800 30px system-ui, sans-serif'; const badge = 'NEU'; const bw = c.measureText(badge).width + 28;
+  c.fillStyle = '#ffd166'; c.beginPath(); c.roundRect ? c.roundRect(x0, 34, bw, 42, 21) : c.rect(x0, 34, bw, 42); c.fill();
+  c.fillStyle = '#1a1a1a'; c.fillText(badge, x0 + 14, 66);
+  c.fillStyle = '#9fb0c2'; c.font = '600 28px system-ui, sans-serif'; c.fillText(`Level ${num} · ${d.name}`, x0 + bw + 18, 66);
+  c.fillStyle = '#ffd166'; c.font = '800 54px system-ui, sans-serif'; c.fillText(d.neu, x0, 138);
+  c.fillStyle = '#eef2f6'; c.font = '600 31px system-ui, sans-serif';
+  let y = 186; for (const l of wrapText(c, d.how, w).slice(0, 2)) { c.fillText(l, x0, y); y += 38; }
+  c.fillStyle = '#b9c6d3'; c.font = '500 27px system-ui, sans-serif'; y += 8;
+  for (const l of wrapText(c, d.tip, w).slice(0, 3)) { c.fillText(l, x0, y); y += 33; }
+  tex.needsUpdate = true;
+}
 const hint = textPlane(0.42, 0.17, 1024); hint.visible = false; scene.add(hint);
 let hintT = 0;
 const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
@@ -779,7 +893,7 @@ function showHint(kind) {
   const d = L.def;
   if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, L.stars < 3 ? `Für 3 Sterne: unter ${fmtTime(L.def.par)} und keiner verloren` : 'Alle drei Sterne!', '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
   if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
-  else if (d.neu) hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, `Neu: ${d.neu}`, d.how, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
+  else if (d.neu) drawIntroCard(hint, d, levelIdx + 1);
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
   hintT = d.neu ? 18 : 14;
 }
@@ -911,9 +1025,17 @@ function refreshMenu() {
   worldsG.visible = menu === 'worlds'; levelsG.visible = menu === 'levels';
   restartBtn.g.visible = nextBtn.g.visible = !menu;
   menuBtn.g.visible = menu !== 'worlds';
+  resetBtn.g.visible = menu === 'worlds';
   menuBtn.lbl.userData.draw([menu === 'levels' ? 'Welten' : 'Menü']);
   if (menu === 'worlds') WORLDS.forEach(w => w.tile.lbl.userData.draw(w.locked ? [w.name, 'kommt bald'] : [w.name, `★ ${worldStars(w)}/${worldMax(w)}`]));
   if (menu === 'levels') buildLevelTiles();
+}
+function resetProgress() {
+  progress = {};
+  try { localStorage.removeItem('riese-sterne'); localStorage.removeItem('riese-stars'); } catch (e) {}
+  curWorld = WORLDS[0]; refreshMenu();
+  tone(660, 220, 0.4, 'sawtooth', 0.08);
+  menuMsg = ''; hint.userData.draw(['Alles zurückgesetzt', 'Alle Sterne sind gelöscht, nur Level 1 ist offen.']); hintT = 5;
 }
 function openMenu(view) {
   clearLevel(); menu = view; refreshMenu();
@@ -1823,6 +1945,8 @@ function updatePlacing(frame, dt) {
 
 // ---------- Effekte pro Frame ----------
 const camPos = new THREE.Vector3();
+const UI_STEP = Math.PI / 2; // 90° (für 45°: Math.PI / 4)
+let uiTarget = null;
 function updateUiYaw(dt) {
   // Nicht drehen, solange ein Finger auf einem Knopf ist
   if (buttons.some(b => b.pressed) || xrInputs.some(i => i.btn)) return;
@@ -1831,7 +1955,12 @@ function updateUiYaw(dt) {
   V4.copy(camPos); world.worldToLocal(V4);
   if (Math.hypot(V4.x, V4.z) < 0.05) return; // direkt von oben: Winkel unklar
   const want = Math.atan2(V4.x, V4.z);
-  uiYaw = uiYaw === null ? want : lerpAngle(uiYaw, want, Math.min(1, dt * 2.5));
+  const snap = Math.round(want / UI_STEP) * UI_STEP;
+  if (uiTarget === null) uiTarget = snap;
+  // Erst umspringen, wenn man deutlich (15° über die Hälfte) zur nächsten Seite gegangen ist
+  const off = Math.atan2(Math.sin(want - uiTarget), Math.cos(want - uiTarget));
+  if (Math.abs(off) > UI_STEP / 2 + 0.26) uiTarget = snap;
+  uiYaw = uiYaw === null ? uiTarget : lerpAngle(uiYaw, uiTarget, Math.min(1, dt * 4));
   frontG.rotation.y = backG.rotation.y = menuG.rotation.y = uiYaw;
 }
 function updateFx(dt) {
@@ -1943,7 +2072,7 @@ function updateFx(dt) {
   hint.visible = op > 0.01; hint.material.opacity = op;
   if (hint.visible) {
     if (mode === 'placing') hint.position.copy(world.position).add(V2.set(0, 0.3, 0));
-    else backG.localToWorld(hint.position.set(0, TOP + 0.24, -0.1));
+    else backG.localToWorld(hint.position.set(0, TOP + 0.3, -R - 0.02)); // über der Level-Anzeige, nicht davor
     renderer.xr.getCamera().getWorldPosition(camPos);
     hint.lookAt(camPos.x, hint.position.y, camPos.z);
   }
@@ -1995,6 +2124,10 @@ renderer.xr.addEventListener('sessionend', () => {
 $('btnAR').addEventListener('click', () => startXR('immersive-ar'));
 $('btnVR').addEventListener('click', () => startXR('immersive-vr'));
 $('hide').addEventListener('click', () => { $('ui').style.display = 'none'; });
+$('btnReset').addEventListener('click', () => {
+  if (!confirm('Wirklich alle Sterne löschen? Danach ist nur Level 1 offen.')) return;
+  resetProgress(); if (menu) openMenu('worlds'); st.textContent = 'Fortschritt gelöscht.';
+});
 
 (async () => {
   if (!navigator.xr) {
