@@ -307,7 +307,7 @@ function makeButton(x, color, text, onPress, hold = 0) {
 // ---------- Armband: Knöpfe auf der Innenseite des linken Unterarms ----------
 // Sichtbar, wenn die linke Handfläche zu dir zeigt. Ohne linke Hand (Controller, PC) stehen sie vorn am Tisch.
 const wristG = new THREE.Group(); wristG.visible = false; scene.add(wristG);
-let wristMode = false, wristSeen = false;
+let wristMode = false, wristSeen = false, paused = false;
 const WRIST_LAYOUT = () => [ // [Knopf, quer, längs (Richtung Ellbogen)]
   [nextBtn, -0.018, 0], [restartBtn, 0.018, 0], [menuBtn, -0.018, 0.036], [placeBtn, 0.018, 0.036], [debugBtn, -0.018, 0.072], [resetBtn, 0.018, 0.072]];
 function setWristMode(on) {
@@ -329,16 +329,18 @@ function updateWrist() {
   const left = xrInputs.find(i => i.active && i.kind === 'hand' && i.source?.handedness === 'left');
   setWristMode(!!(renderer.xr.isPresenting && left));
   if (!wristMode) return;
-  const j = left.hand.joints['wrist'];
-  if (!j || !j.visible) { wristG.visible = false; return; }
+  const j = left.hand.joints['wrist'], k = left.hand.joints['middle-finger-phalanx-proximal'];
+  if (!j || !j.visible || !k || !k.visible) { wristG.visible = false; return; }
   j.updateMatrixWorld(); WJ.copy(j.matrixWorld);
   WJ.extractBasis(WX, WY, WZ); WP.setFromMatrixPosition(WJ);
-  // Handflächen-Seite = -Y des Gelenks, Richtung Ellbogen = +Z
-  const up = WY.clone().negate().normalize(), along = WZ.normalize(), across = new THREE.Vector3().crossVectors(up, along).normalize();
+  // Richtung Ellbogen = vom Knöchel zum Handgelenk weiter; Handflächen-Seite = -Y des Gelenks
+  const along = WP.clone().sub(k.getWorldPosition(WX)).normalize();
+  const up = WY.clone().negate(); up.addScaledVector(along, -up.dot(along)).normalize();
+  const across = new THREE.Vector3().crossVectors(up, along).normalize();
   renderer.xr.getCamera().getWorldPosition(WH); WH.sub(WP).normalize();
   const facing = up.dot(WH);
   if (facing > 0.45) wristG.visible = true; else if (facing < 0.2) wristG.visible = false;
-  wristG.position.copy(WP).addScaledVector(along, 0.06).addScaledVector(up, 0.03);
+  wristG.position.copy(WP).addScaledVector(along, 0.045).addScaledVector(up, 0.028); // erste Reihe kurz hinter dem Handgelenk
   wristG.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, up, along));
   if (wristG.visible && !wristSeen) { wristSeen = true; tone(700, 1050, 0.12, 'triangle', 0.06); }
 }
@@ -1056,6 +1058,7 @@ function updateHud() {
       `${L.tired ? 'Hände müde!' : 'Kraft'} ${bar}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}${w}`];
   }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
+  if (paused) lines = ['⏸ Pause', 'Linke Hand wegdrehen = weiterspielen'];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
 }
@@ -1910,9 +1913,10 @@ function collectHerdPoints() {
     else if (inp.kind === 'controller') add(inp.pinchPoint);
   }
   if (!renderer.xr.isPresenting && mouseDown && mouseLocal) herdPts.push({ x: mouseLocal.x, z: mouseLocal.z, big: true });
-  // Riesenkraft: Hände auf dem Tisch kosten Kraft. Leer = die Hände wirken nicht, bis wieder 40 % da sind.
-  const dt = herdDt;
-  if (herdPts.length && !L.tired) { L.power -= dt / (L.def.power || 7); if (L.power <= 0) { L.power = 0; L.tired = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
+  // Riesenkraft: Kraft kostet nur, wenn die Hand gerade wirklich einen Wuschel drängt (Wert vom letzten Bild).
+  // Leer = die Hände wirken nicht, bis wieder 40 % da sind.
+  const dt = herdDt, active = L.herding; L.herding = false;
+  if (active && !L.tired) { L.power -= dt / (L.def.power || 7); if (L.power <= 0) { L.power = 0; L.tired = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
   else { L.power = Math.min(1, L.power + dt / 5); if (L.tired && L.power >= 0.4) { L.tired = false; L.readyFlash = 1; tone(500, 750, 0.15, 'triangle', 0.06); } }
   if (L.tired) herdPts.length = 0;
   L.readyFlash = Math.max(0, (L.readyFlash || 0) - dt * 2);
@@ -1929,7 +1933,7 @@ function herdStep(c, dt) {
   // Hand: wegschieben, bei großer Nähe erschrecken (Angsthasen schon von Weitem, Dickköpfe nie)
   for (const q of herdPts) {
     const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz) || 1e-4, R0 = (q.big ? 0.07 : 0.055) * (TY.scare > 1 ? TY.scare : 1);
-    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; if (TY.scare && d < R0 * 0.6) scared = true; }
+    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; L.herding = true; if (TY.scare && d < R0 * 0.6) scared = true; }
   }
   // Eingeklemmt zwischen zwei Händen? Dann Panik: kopflos in irgendeine Richtung
   a.panic = Math.max(0, (a.panic || 0) - dt);
@@ -2514,7 +2518,8 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && mode === 'wait' && autoPlace > 0 && --autoPlace === 0 && !placeInFront()) autoPlace = 2;
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  if (mode === 'placed' && !menu) { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
+  paused = wristMode && wristG.visible && !menu && L && !L.done;
+  if (mode === 'placed' && !menu && !paused) { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
   updateConfetti(dt); updateHud();
   updateFx(dt);
   if (!renderer.xr.isPresenting) controls.update();
