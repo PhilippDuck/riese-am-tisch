@@ -796,7 +796,7 @@ function loadLevel(i) {
   clearLevel(); menu = null; refreshMenu();
   crow.timer = def.crow || 0;
   pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
-  L = { def, sandbox: !!def.sandbox, herd: !def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: 0, spawned: 0, spawnT: 1.2, done: false, stars: 0, lures: def.lures ?? 1, power: 1, tired: false, queue: [], team: 0, need: 0, wild: null, wildHome: false, back: 0 };
+  L = { def, sandbox: !!def.sandbox, herd: !def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: 0, spawned: 0, spawnT: 1.2, done: false, stars: 0, lures: def.lures ?? 1, power: [1, 1], tired: [false, false], herding: [false, false], readyFlash: [0, 0], queue: [], team: 0, need: 0, wild: null, wildHome: false, back: 0 };
   if (L.herd) {
     // Wer in diesem Level verloren ging, bleibt bei einem Neustart verirrt
     herd.members.forEach(m => { if (m.lost === 'neu') m.lost = 'alt'; });
@@ -1052,10 +1052,12 @@ function updateHud() {
   else if (L.failed) lines = [`Level ${levelIdx + 1} nicht geschafft`, `${L.saved}/${L.team} zu Hause, nötig ${L.need}  ·  „Neustart“ antippen`];
   else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${L.saved}/${L.team} zu Hause  ·  ${fmtTime(L.time)}  ·  „Weiter“ antippen`];
   else if (L.herd) {
-    const n = Math.round(L.power * 8), bar = '▮'.repeat(n) + '▯'.repeat(8 - n);
+    const bar = i => { const n = Math.round(L.power[i] * 6); return L.tired[i] ? 'müde!' : '▮'.repeat(n) + '▯'.repeat(6 - n); };
+    const hn = i => xrInputs[i].source?.handedness === 'left' ? 'L' : xrInputs[i].source?.handedness === 'right' ? 'R' : (i ? 'R' : 'L');
+    const kraft = renderer.xr.isPresenting ? `${hn(0)} ${bar(0)}  ${hn(1)} ${bar(1)}` : `Kraft ${bar(0)}`;
     const w = !L.wild ? '' : L.wildHome ? '  ·  Wilder: zu Hause ✓' : L.wildLost ? '  ·  Wilder: weg' : '  ·  Wilder Wuschel!';
     lines = [`Level ${levelIdx + 1}/${WORLDS[0].levels.length} · ${L.def.name}  ·  Zu Hause ${L.saved}/${L.team} (nötig ${L.need})  ·  ${fmtTime(L.time)}`,
-      `${L.tired ? 'Hände müde!' : 'Kraft'} ${bar}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}${w}`];
+      `${kraft}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}${w}`];
   }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   if (paused) lines = ['⏸ Pause', 'Linke Hand wegdrehen = weiterspielen'];
@@ -1906,20 +1908,26 @@ const herdPts = []; // Handpunkte in Welt-Koordinaten der Insel, nur die tiefen
 let mouseDown = false;
 function collectHerdPoints() {
   herdPts.length = 0;
-  const add = v => { world.worldToLocal(V1.copy(v)); if (V1.y < TOP + 0.045 && V1.y > TOP - 0.03) herdPts.push({ x: V1.x, z: V1.z }); };
+  let src = 0;
+  const add = v => { world.worldToLocal(V1.copy(v)); if (V1.y < TOP + 0.045 && V1.y > TOP - 0.03) herdPts.push({ x: V1.x, z: V1.z, src }); };
   for (const inp of xrInputs) {
+    src = xrInputs.indexOf(inp);
     if (!inp.active) continue;
     if (inp.kind === 'hand') { for (const n in inp.hand.joints) { const j = inp.hand.joints[n]; if (j.visible) add(j.getWorldPosition(V2)); } }
     else if (inp.kind === 'controller') add(inp.pinchPoint);
   }
-  if (!renderer.xr.isPresenting && mouseDown && mouseLocal) herdPts.push({ x: mouseLocal.x, z: mouseLocal.z, big: true });
+  if (!renderer.xr.isPresenting && mouseDown && mouseLocal) herdPts.push({ x: mouseLocal.x, z: mouseLocal.z, big: true, src: 0 });
   // Riesenkraft: Kraft kostet nur, wenn die Hand gerade wirklich einen Wuschel drängt (Wert vom letzten Bild).
   // Leer = die Hände wirken nicht, bis wieder 40 % da sind.
-  const dt = herdDt, active = L.herding; L.herding = false;
-  if (active && !L.tired) { L.power -= dt / (L.def.power || 7); if (L.power <= 0) { L.power = 0; L.tired = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
-  else { L.power = Math.min(1, L.power + dt / 5); if (L.tired && L.power >= 0.4) { L.tired = false; L.readyFlash = 1; tone(500, 750, 0.15, 'triangle', 0.06); } }
-  if (L.tired) herdPts.length = 0;
-  L.readyFlash = Math.max(0, (L.readyFlash || 0) - dt * 2);
+  // Jede Hand hat ihre eigene Kraft (voll: ca. 15 s aktives Hüten, leer bis wieder bereit: ca. 3 s)
+  const dt = herdDt;
+  for (let i = 0; i < 2; i++) {
+    const active = L.herding[i]; L.herding[i] = false;
+    if (active && !L.tired[i]) { L.power[i] -= dt / (L.def.power || 15); if (L.power[i] <= 0) { L.power[i] = 0; L.tired[i] = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
+    else { L.power[i] = Math.min(1, L.power[i] + dt / 7); if (L.tired[i] && L.power[i] >= 0.4) { L.tired[i] = false; L.readyFlash[i] = 1; tone(500, 750, 0.15, 'triangle', 0.06); } }
+    L.readyFlash[i] = Math.max(0, L.readyFlash[i] - dt * 2);
+  }
+  for (let k = herdPts.length - 1; k >= 0; k--) if (L.tired[herdPts[k].src]) herdPts.splice(k, 1);
 }
 let herdDt = 0;
 function herdStep(c, dt) {
@@ -1933,7 +1941,7 @@ function herdStep(c, dt) {
   // Hand: wegschieben, bei großer Nähe erschrecken (Angsthasen schon von Weitem, Dickköpfe nie)
   for (const q of herdPts) {
     const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz) || 1e-4, R0 = (q.big ? 0.07 : 0.055) * (TY.scare > 1 ? TY.scare : 1);
-    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; L.herding = true; if (TY.scare && d < R0 * 0.6) scared = true; }
+    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; L.herding[q.src] = true; if (TY.scare && d < R0 * 0.6) scared = true; }
   }
   // Eingeklemmt zwischen zwei Händen? Dann Panik: kopflos in irgendeine Richtung
   a.panic = Math.max(0, (a.panic || 0) - dt);
@@ -2303,15 +2311,16 @@ function updateFx(dt) {
       rim.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : inp.pointing ? 0x67e8f9 : 0xffffff);
       inp.ghostMat.userData.fill.value = inp.pinching ? 0.16 : 0.08;
       if (L && L.herd && !menu && !L.done && !inp.pinching && !inp.hoverThing) {
-        if (L.tired) { // müde: rot blinkend, deutlich gefüllt
+        const hi = xrInputs.indexOf(inp);
+        if (L.tired[hi]) { // müde: rot blinkend, deutlich gefüllt
           const on = Math.sin(T * 14) > 0;
           rim.setHex(on ? 0xff2a2a : 0x7a1010); inp.ghostMat.userData.fill.value = on ? 0.3 : 0.12;
         } else {
-          const pw = L.power; // 1 = grün, 0.5 = gelb, 0.25 = orange, darunter rot
+          const pw = L.power[hi]; // 1 = grün, 0.5 = gelb, 0.25 = orange, darunter rot
           if (pw > 0.5) rim.setHex(0x4ade80).lerp(HC_YEL, (1 - pw) * 2 * 0.6);
           else if (pw > 0.25) rim.setHex(0xfacc15).lerp(HC_ORA, (0.5 - pw) / 0.25);
           else rim.setHex(0xf97316).lerp(HC_RED, (0.25 - pw) / 0.25);
-          inp.ghostMat.userData.fill.value = 0.08 + (1 - pw) * 0.1 + (L.readyFlash > 0 ? L.readyFlash * 0.4 : 0);
+          inp.ghostMat.userData.fill.value = 0.08 + (1 - pw) * 0.1 + L.readyFlash[hi] * 0.4;
         }
       }
     }
