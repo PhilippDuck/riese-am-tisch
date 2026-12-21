@@ -772,6 +772,8 @@ const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStar
 const starStr = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Auf den Tisch stellen', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Ohne Tisch: einfach kneifen, dann schwebt sie vor dir']); hintT = Infinity; return; }
+  // Im Menü gibt es kein Level: dann den Menü-Hinweis zeigen (sonst Absturz beim Start in AR/VR)
+  if (menu || !L) { if (kind === 'level' || kind === 'help' || kind === 'won') kind = 'menu'; }
   if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Neue Level schaltest du frei, indem du das vorige schaffst']); hintT = 9; return; }
   if (kind === 'locked') { hint.userData.draw(['Noch verschlossen', menuMsg]); hintT = 4; return; }
   const d = L.def;
