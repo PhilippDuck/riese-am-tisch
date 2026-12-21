@@ -41,14 +41,15 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
   <details>
     <summary>Steuerung</summary>
     <ul>
-      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 10 Level, dann die Spielwiese.</li>
+      <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
+      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 10 Level, dazu die Spielwiese.</li>
       <li><b>Regen</b> lässt Ranken-Brücken wachsen und treibt Mühlräder an (Zugbrücke). <b>Druckplatten</b> öffnen Tore, solange etwas Schweres darauf liegt. Die <b>Krähe</b> verscheuchst du mit der Hand.</li>
       <li><b>Start in AR:</b> Die Welt erscheint auf Brusthöhe vor dir. „Neu platzieren“ stellt sie auf einen echten Tisch.</li>
       <li><b>Kneifen</b> (Daumen + Zeigefinger): Felsen, Klötze und Planken greifen und werfen</li>
       <li><b>Zeigen und kurz halten</b> auf die Wiese: Stoppschild, die Wuschel warten davor (auf der Spielwiese: Ziel)</li>
       <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
       <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
-      <li><b>Knöpfe vorne</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Neustart, Weiter, Debug. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
+      <li><b>Knöpfe vorne</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Menü, Neustart, Weiter, Debug. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
       <li><b>Debug</b> zeigt über jeder Hand die erkannte Geste, den Kneif-Abstand und die Fingerkrümmung</li>
       <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
       <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Stoppschild, Taste R halten = Regen</li>
@@ -74,7 +75,7 @@ const clamp = THREE.MathUtils.clamp;
 const lerpAngle = (a, b, t) => { const d = ((b - a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI; return a + d * t; };
 const $ = id => document.getElementById(id);
 let inIframe = true; try { inIframe = window.self !== window.top; } catch (e) {}
-let curFrame = null, worldAnchor = null, debugOn = false;
+let curFrame = null, worldAnchor = null, debugOn = false, menu = 'worlds';
 
 // One-Euro-Filter: glättet Zittern bei langsamer Bewegung, folgt schnellen Bewegungen ohne Verzögerung
 class OneEuro {
@@ -124,7 +125,7 @@ env.add(table);
 // ---------- Diorama ----------
 const world = new THREE.Group(); scene.add(world);
 // Knopfreihe (vorne) und Anzeige (hinten) drehen sich mit dem Blickwinkel des Spielers um die Insel
-const frontG = new THREE.Group(), backG = new THREE.Group(); world.add(frontG, backG);
+const frontG = new THREE.Group(), backG = new THREE.Group(), menuG = new THREE.Group(); world.add(frontG, backG, menuG);
 let uiYaw = null;
 world.position.set(0, 0.75, 0);
 
@@ -291,9 +292,12 @@ function makeButton(x, color, text, onPress, hold = 0) {
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   ring.position.y = TOP + 0.011; ring.visible = false;
   g.add(ped, cap, lbl, ring);
-  const b = { cap, ring, x, z, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0 };
+  const b = { cap, ring, x, z, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0 };
   cap.userData.button = b; buttons.push(b); return b;
 }
+// Sichtbar = der Knopf und alle Eltern sind sichtbar (Menü- und Spielknöpfe werden ein- und ausgeblendet)
+function shown(b) { for (let o = b.cap; o; o = o.parent) if (!o.visible) return false; return true; }
+const shownCaps = () => buttons.filter(shown).map(b => b.cap);
 
 // ---------- Dynamische Objekte ----------
 const things = [], creatures = [];
@@ -387,6 +391,7 @@ const bStar = new THREE.Mesh(new THREE.OctahedronGeometry(0.008), new THREE.Mesh
 bStar.position.y = 0.15;
 beaconG.add(bRing, bBeam, bStar);
 function setBeacon(p) {
+  if (menu) return;
   const stop = L && !L.sandbox;
   bRing.material.color.setHex(stop ? 0xe63946 : 0xffd166); bStar.material.color.setHex(stop ? 0xe63946 : 0xffd166);
   bStar.material.emissive.setHex(stop ? 0xb00020 : 0xffb703); bBeam.material.color.setHex(stop ? 0xff8a8a : 0xffe8a3);
@@ -653,14 +658,18 @@ const LEVELS = [
 let L = null, levelIdx = 0;
 let progress = []; try { progress = JSON.parse(localStorage.getItem('riese-stars') || '[]'); } catch (e) {}
 
-function loadLevel(i) {
-  levelIdx = i; const def = LEVELS[i];
+function clearLevel() {
   for (const inp of allInputs) release(inp);
   while (things.length) removeThing(things[0]);
   levelG.clear(); obstacles.length = 0; rivers.length = 0;
   surfaces.length = 0; gates.length = 0; vines.length = 0; mills.length = 0;
-  crow.state = 'off'; crow.carry = null; crow.g.visible = false; crow.shadow.visible = false; crow.timer = def.crow || 0;
-  beacon.active = false; beaconG.visible = false;
+  crow.state = 'off'; crow.carry = null; crow.g.visible = false; crow.shadow.visible = false;
+  beacon.active = false; beaconG.visible = false; pathW = [];
+}
+function loadLevel(i) {
+  levelIdx = i; const def = LEVELS[i];
+  clearLevel(); menu = null; refreshMenu();
+  crow.timer = def.crow || 0;
   pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
   L = { def, sandbox: !!def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: def.count || 0, spawned: 0, spawnT: 1.2, done: false, stars: 0 };
   if (L.sandbox) {
@@ -683,7 +692,11 @@ function loadLevel(i) {
   showHint('level');
   tone(523, 784, 0.2, 'triangle', 0.08);
 }
-function nextLevel() { loadLevel((levelIdx + 1) % LEVELS.length); }
+function nextLevel() {
+  const n = levelIdx + 1;
+  if (L.sandbox || n >= LEVELS.length || LEVELS[n].sandbox || !levelOpen(n)) openMenu('levels');
+  else loadLevel(n);
+}
 function checkWin() {
   if (L.done || L.saved < L.def.count) return;
   L.done = true;
@@ -698,10 +711,11 @@ function checkWin() {
 
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
-makeButton(-0.09, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
-makeButton(-0.03, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
-const nextBtn = makeButton(0.03, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && (L.done || L.sandbox)) ? 0 : 1.0);
-makeButton(0.09, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
+makeButton(-0.12, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
+const menuBtn = makeButton(-0.06, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'));
+const restartBtn = makeButton(0, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
+const nextBtn = makeButton(0.06, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && (L.done || L.sandbox)) ? 0 : 1.0);
+makeButton(0.12, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
 
 // ---------- Hinweis-Tafel, HUD, Konfetti ----------
 const hint = textPlane(0.42, 0.17, 1024); hint.visible = false; scene.add(hint);
@@ -710,8 +724,10 @@ const fmtTime = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStar
 const starStr = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Auf den Tisch stellen', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Ohne Tisch: einfach kneifen, dann schwebt sie vor dir']); hintT = Infinity; return; }
+  if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Neue Level schaltest du frei, indem du das vorige schaffst']); hintT = 9; return; }
+  if (kind === 'locked') { hint.userData.draw(['Noch verschlossen', menuMsg]); hintT = 4; return; }
   const d = L.def;
-  if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
+  if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, L.stars < 3 ? `Für 3 Sterne: unter ${fmtTime(L.def.par)} und keiner verloren` : 'Alle drei Sterne!', '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
   if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, 'Kneifen: Felsen und Klötze greifen und wegwerfen', 'Zeigen und kurz halten: Stoppschild auf den Weg', `Alle ${d.count} Wuschel von A nach B bringen`]);
   hintT = 14;
@@ -720,11 +736,139 @@ const hud = textPlane(0.3, 0.05, 1024); backG.add(hud); hud.position.set(0, TOP 
 let hudText = '';
 function updateHud() {
   let lines;
-  if (L.sandbox) lines = ['Spielwiese', '„Weiter“ = zurück zu Level 1'];
+  if (menu === 'worlds') lines = ['Wähle eine Welt', `Sterne gesamt ★ ${worldStars(WORLDS[0])}/${worldMax(WORLDS[0])}`];
+  else if (menu === 'levels') lines = [`Welt: ${curWorld.name}`, `★ ${worldStars(curWorld)}/${worldMax(curWorld)}  ·  Wähle ein Level`];
+  else if (L.sandbox) lines = ['Spielwiese', '„Weiter“ oder „Menü“ = zur Levelauswahl'];
   else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
   else lines = [`Level ${levelIdx + 1}/${LEVELS.length - 1} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
+}
+// ---------- Spielmenü: Welten und Level ----------
+// Jede Welt hat ihre Level (Indizes in LEVELS). Verschlossene Welten kommen später.
+const WORLDS = [
+  { name: 'Gemäßigt', col: 0x6fbf5a, levels: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], sandbox: 10 },
+  { name: 'Wüste', col: 0xe9c46a, locked: true },
+  { name: 'Eiswelt', col: 0xcfe8f7, locked: true },
+  { name: 'Vulkan', col: 0xc8553d, locked: true }
+];
+let curWorld = WORLDS[0], menuMsg = '', menuHintShown = false;
+const levelOpen = i => i === 0 || (progress[i - 1] || 0) > 0;
+const worldStars = w => (w.levels || []).reduce((a, i) => a + (progress[i] || 0), 0);
+const worldMax = w => (w.levels || []).length * 3;
+const GREY = new THREE.Color(0x6b7280);
+const tint = (c, locked) => locked ? new THREE.Color(c).lerp(GREY, 0.65).getHex() : c;
+
+// Kachel = flacher, runder Knopf auf der Insel, mit Beschriftung darüber
+function makeTile(parent, x, z, r, color, onPress, lblW = 0.075, lblH = 0.032) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); parent.add(g);
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.004, r + 0.006, 0.008, 18), mat(0x6b4f36)); ped.position.y = TOP + 0.002;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.01, 28), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .25, roughness: .6 }));
+  cap.position.y = TOP + 0.005;
+  // Schild vor der Kachel, schräg zum Spieler: verdeckt die Figuren auf der Kachel nicht
+  const lbl = textPlane(lblW, lblH, 512); lbl.position.set(0, TOP + 0.014, r + 0.016); lbl.rotation.x = -0.9;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  ring.visible = false;
+  g.add(ped, cap, lbl, ring);
+  const b = { cap, ring, x, z, onPress, hold: 0, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0, r };
+  cap.userData.button = b; buttons.push(b); return b;
+}
+function makeLock(s = 1) {
+  const g = new THREE.Group(), m = mat(0xd4a017, { flatShading: false, roughness: .35, metalness: .6 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.016, 0.008), m); body.position.y = 0.008;
+  const shackle = new THREE.Mesh(new THREE.TorusGeometry(0.0065, 0.0018, 6, 16, Math.PI), m); shackle.position.y = 0.016;
+  const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.0022, 0.0022, 0.0085, 8).rotateX(Math.PI / 2), mat(0x3a2a10)); hole.position.y = 0.007;
+  g.add(body, shackle, hole); g.scale.setScalar(s); return g;
+}
+// Zahl, flach auf die Kachel gemalt
+function numberPlane(n, size = 0.028) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const ctx = cv.getContext('2d');
+  ctx.font = `800 ${n > 9 ? 70 : 88}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 10; ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.strokeText(String(n), 64, 70);
+  ctx.fillStyle = '#5a3d22'; ctx.fillText(String(n), 64, 70);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2; return m;
+}
+function lockedPress(b, msg) { b.shake = 0.4; menuMsg = msg; tone(220, 160, 0.18, 'square', 0.06); showHint('locked'); }
+
+// Weltauswahl: vier kleine Dioramen nebeneinander
+const worldsG = new THREE.Group(); menuG.add(worldsG);
+WORLDS.forEach((w, k) => {
+  const x = -0.141 + k * 0.094;
+  const b = makeTile(worldsG, x, -0.03, 0.04, tint(w.col, w.locked), () => {
+    if (w.locked) return lockedPress(b, `Die Welt „${w.name}“ kommt bald.`);
+    curWorld = w; openMenu('levels');
+  }, 0.085, 0.036);
+  const deco = new THREE.Group(); deco.position.y = 0.005; b.cap.add(deco);
+  const M = c => mat(tint(c, w.locked));
+  if (k === 0) { const t1 = makeTree(0.6), t2 = makeTree(0.45); t1.position.set(-0.01, 0, -0.006); t2.position.set(0.014, 0, 0.008); deco.add(t1, t2); }
+  if (k === 1) {
+    const py = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.026, 4), M(0xd9a441)); py.position.set(-0.008, 0.013, -0.006);
+    const ca = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, 0.026, 6), M(0x2a9d8f)); ca.position.set(0.016, 0.013, 0.01);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.01, 6), M(0x2a9d8f)); arm.position.set(0.021, 0.016, 0.01);
+    deco.add(py, ca, arm);
+  }
+  if (k === 2) {
+    [[-0.008, -0.004, 0.034], [0.012, 0.006, 0.024]].forEach(([x2, z2, h]) => { const c = new THREE.Mesh(new THREE.ConeGeometry(0.013, h, 6), M(0xf1faff)); c.position.set(x2, h / 2, z2); deco.add(c); });
+  }
+  if (k === 3) {
+    const v = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.024, 0.028, 8), M(0x5a3d2b)); v.position.y = 0.014;
+    const lava = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.002, 8), new THREE.MeshBasicMaterial({ color: tint(0xff6b35, w.locked) })); lava.position.y = 0.0285;
+    deco.add(v, lava);
+  }
+  if (w.locked) { const lk = makeLock(1.1); lk.position.set(0, 0.004, 0.026); b.cap.add(lk); }
+  w.tile = b;
+});
+
+// Levelauswahl: Raster aus runden Kacheln mit Nummer, Name und Sternen
+const levelsG = new THREE.Group(); menuG.add(levelsG);
+const levelTiles = [];
+function buildLevelTiles() {
+  while (levelTiles.length) { const b = levelTiles.pop(); buttons.splice(buttons.indexOf(b), 1); b.g.removeFromParent(); }
+  const ids = [...curWorld.levels, ...(curWorld.sandbox != null ? [curWorld.sandbox] : [])];
+  const cols = 4, dx = 0.09, dz = 0.1, rows = Math.ceil(ids.length / cols);
+  let pulsed = false;
+  ids.forEach((i, n) => {
+    const row = Math.floor(n / cols), inRow = Math.min(cols, ids.length - row * cols), col = n % cols;
+    const x = (col - (inRow - 1) / 2) * dx, z = (row - (rows - 1) / 2) * dz - 0.012;
+    const def = LEVELS[i], open = def.sandbox || levelOpen(i);
+    const b = makeTile(levelsG, x, z, 0.024, def.sandbox ? 0x6fbf5a : open ? 0xe7d7b8 : 0x59616c, () => {
+      if (!open) return lockedPress(b, `Schaff zuerst Level ${n}: „${LEVELS[i - 1].name}“.`);
+      loadLevel(i);
+    }, 0.084, 0.03);
+    if (def.sandbox) { const t = makeTree(0.45); t.position.y = 0.005; b.cap.add(t); b.lbl.userData.draw(['Spielwiese', 'frei spielen']); }
+    else if (!open) { const lk = makeLock(0.9); lk.position.y = 0.005; b.cap.add(lk); b.lbl.userData.draw([def.name, 'gesperrt']); }
+    else {
+      const st = progress[i] || 0;
+      b.lbl.userData.draw([def.name, st ? starStr(st) : 'neu']);
+      const num = numberPlane(n + 1); num.position.set(0, 0.0055, -0.004); b.cap.add(num);
+      // Drei Sterne als kleine Edelsteine auf der Kachel: gold = verdient, grau = fehlt noch
+      for (let k = 0; k < 3; k++) {
+        const on = k < st;
+        const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.004), new THREE.MeshStandardMaterial({ color: on ? 0xffd166 : 0x9aa0a6, emissive: on ? 0xffb703 : 0x000000, emissiveIntensity: on ? .6 : 0, roughness: .3, metalness: .2 }));
+        gem.position.set((k - 1) * 0.011, 0.008, 0.014); gem.rotation.y = 0.6; b.cap.add(gem);
+      }
+      if (!st && !pulsed) { b.pulse = true; pulsed = true; } // das nächste offene Level leuchtet
+    }
+    levelTiles.push(b);
+  });
+}
+
+function refreshMenu() {
+  worldsG.visible = menu === 'worlds'; levelsG.visible = menu === 'levels';
+  restartBtn.g.visible = nextBtn.g.visible = !menu;
+  menuBtn.g.visible = menu !== 'worlds';
+  menuBtn.lbl.userData.draw([menu === 'levels' ? 'Welten' : 'Menü']);
+  if (menu === 'worlds') WORLDS.forEach(w => w.tile.lbl.userData.draw(w.locked ? [w.name, 'kommt bald'] : [w.name, `★ ${worldStars(w)}/${worldMax(w)}`]));
+  if (menu === 'levels') buildLevelTiles();
+}
+function openMenu(view) {
+  clearLevel(); menu = view; refreshMenu();
+  for (const b of buttons) { b.pressed = false; b.armed = false; b.cool = Math.max(b.cool, 0.5); }
+  if (!menuHintShown) { menuHintShown = true; showHint('menu'); } else hintT = Math.min(hintT, 0);
+  tone(440, 660, 0.15, 'triangle', 0.08);
 }
 const CONF = 90;
 const confMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.004, 0.006), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), CONF);
@@ -852,6 +996,32 @@ function updateSkeleton(inp) {
     sk.cyl.setMatrixAt(k, dummy.matrix);
   });
   sk.sph.instanceMatrix.needsUpdate = true; sk.cyl.instanceMatrix.needsUpdate = true;
+}
+// ---------- Handgröße: virtuelles Hand-Modell an die echte Hand anpassen ----------
+// Die Fingerlängen übernimmt das Modell schon aus dem Tracking, die Dicke aber nicht.
+// Wir messen Handgelenk → Knöchel → Mittelfingerspitze (krümmungsunabhängig) und
+// skalieren jeden Knochen entsprechend, damit auch Breite und Dicke passen.
+const HAND_PATH = ['wrist', 'middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-phalanx-distal', 'middle-finger-tip'];
+function pathLen(get) { let s = 0; for (let k = 1; k < HAND_PATH.length; k++) { const a = get(HAND_PATH[k - 1]), b = get(HAND_PATH[k]); if (!a || !b) return 0; s += a.distanceTo(b); } return s; }
+function handRefLen(inp) {
+  if (inp.refLen) return inp.refLen;
+  let sm = null; inp.handModel.traverse(o => { if (o.isSkinnedMesh) sm = o; });
+  if (!sm) return 0;
+  const sk = sm.skeleton, pos = {};
+  sk.bones.forEach((b, i) => { pos[b.name] = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().copy(sk.boneInverses[i]).invert()); });
+  inp.refLen = pathLen(n => pos[n]);
+  return inp.refLen;
+}
+function updateHandSize(inp, dt) {
+  const ref = handRefLen(inp); if (!ref) return;
+  const j = inp.hand.joints;
+  if (!HAND_PATH.every(n => j[n] && j[n].visible)) return;
+  const real = pathLen(n => j[n].position); if (real < 0.08 || real > 0.3) return;
+  inp.realLen = inp.realLen ? inp.realLen + (real - inp.realLen) * Math.min(1, dt * 0.8) : real;
+  const k = clamp(inp.realLen / ref, 0.6, 1.4);
+  if (Math.abs(k - (inp.handScale || 0)) < 0.002) return;
+  inp.handScale = k;
+  for (const b of inp.handModel.motionController?.bones || []) if (b) b.scale.setScalar(k);
 }
 const handFactory = new XRHandModelFactory();
 const handModels = [];
@@ -1148,12 +1318,13 @@ function pressButton(b) { b.cool = 0.8; b.push = 1; tone(880, 1320, 0.12, 'trian
 function buttonAt(inp) {
   // Kneifen nahe an einer Knopfkappe, oder Controller-/Handy-Strahl trifft eine Kappe
   for (const b of buttons) {
+    if (!shown(b)) continue;
     b.cap.getWorldPosition(V3);
-    if (V3.distanceTo(inp.pinchPoint) < 0.03 * Math.max(1, world.scale.x)) return b;
+    if (V3.distanceTo(inp.pinchPoint) < ((b.r || 0.015) + 0.015) * Math.max(1, world.scale.x)) return b;
   }
   if (inp.kind === 'controller' || inp.kind === 'screen' || inp.kind === 'mouse') {
     raycaster.set(inp.rayO, inp.rayD);
-    const h = raycaster.intersectObjects(buttons.map(b => b.cap), false)[0];
+    const h = raycaster.intersectObjects(shownCaps(), false)[0];
     if (h) return h.object.userData.button;
   }
   return null;
@@ -1161,6 +1332,8 @@ function buttonAt(inp) {
 function updateButtons(dt) {
   for (const b of buttons) {
     b.cool -= dt;
+    if (!shown(b)) { b.pressed = false; b.armed = false; b.holdT = 0; b.ring.visible = false; continue; }
+    const br = b.r || 0.015;
     b.cap.getWorldPosition(V3); world.worldToLocal(V3); b.x = V3.x; b.z = V3.z;
     let touching = false, inColumn = false, high = false, who = null;
     for (const inp of xrInputs) {
@@ -1169,11 +1342,11 @@ function updateButtons(dt) {
       if (!inp.hasPoke || inp.pinching || inp.held) continue;
       V2.copy(inp.poke); world.worldToLocal(V2);
       const dx = V2.x - b.x, dz = V2.z - b.z, r2 = dx * dx + dz * dz;
-      if (r2 > 0.03 * 0.03 || V2.y < TOP - 0.03 || V2.y > TOP + 0.12) continue;
+      if (r2 > (br + 0.015) ** 2 || V2.y < TOP - 0.03 || V2.y > TOP + 0.12) continue;
       inColumn = true;
       if (V2.y > TOP + 0.03) high = true;
       // Fingerspitzen-Mitte liegt ~8 mm über der Hautoberfläche: Berührung, sobald sie die Kappe erreicht
-      if (r2 < 0.022 * 0.022 && V2.y < TOP + 0.022) { touching = true; who = inp; }
+      if (r2 < (br + 0.007) ** 2 && V2.y < TOP + 0.022) { touching = true; who = inp; }
     }
     if (high) b.armed = true;
     if (!inColumn && !touching) b.armed = false;
@@ -1608,7 +1781,7 @@ function updateUiYaw(dt) {
   if (Math.hypot(V4.x, V4.z) < 0.05) return; // direkt von oben: Winkel unklar
   const want = Math.atan2(V4.x, V4.z);
   uiYaw = uiYaw === null ? want : lerpAngle(uiYaw, want, Math.min(1, dt * 2.5));
-  frontG.rotation.y = backG.rotation.y = uiYaw;
+  frontG.rotation.y = backG.rotation.y = menuG.rotation.y = uiYaw;
 }
 function updateFx(dt) {
   updateUiYaw(dt);
@@ -1642,6 +1815,7 @@ function updateFx(dt) {
     const useSkel = showHand && !inp.meshReady && inp.lost === 0;
     inp.skel.sph.visible = inp.skel.cyl.visible = useSkel;
     if (useSkel) updateSkeleton(inp);
+    if (showHand && inp.meshReady && inp.lost === 0) updateHandSize(inp, dt);
     if (showHand) {
       inp.ghostMat.userData.rim.value.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : inp.pointing ? 0x67e8f9 : 0xffffff);
       inp.ghostMat.userData.fill.value = inp.pinching ? 0.16 : 0.08;
@@ -1654,7 +1828,7 @@ function updateFx(dt) {
     d.visible = show;
     if (!show) continue;
     const c = (inp.curls || []).map(x => x.toFixed(1)).join(' ');
-    const txt = `${inp.source?.handedness === 'left' ? 'L' : 'R'}: ${inp.gesture}  |  ${Math.round(inp.pinchGap * 1000)} mm  |  ${c}`;
+    const txt = `${inp.source?.handedness === 'left' ? 'L' : 'R'}: ${inp.gesture}  |  ${Math.round(inp.pinchGap * 1000)} mm  |  ${c}  |  Hand ${Math.round((inp.realLen || 0) * 1000)} mm ×${(inp.handScale || 1).toFixed(2)}`;
     if (txt !== inp.vis.dbgText && T - (inp.vis.dbgT || 0) > 0.1) { inp.vis.dbgText = txt; inp.vis.dbgT = T; d.userData.draw([txt]); }
     d.position.copy(inp.hand.joints['wrist'].position).add(V2.set(0, 0.09, 0));
     renderer.xr.getCamera().getWorldPosition(camPos);
@@ -1692,7 +1866,7 @@ function updateFx(dt) {
     if (beacon.t <= 0) { beacon.active = false; beaconG.visible = false; }
   }
   // Weiter-Knopf leuchtet, wenn das Level geschafft ist
-  nextBtn.cap.material.emissiveIntensity = L.done ? 0.6 + 0.5 * Math.sin(T * 6) : 0.3;
+  nextBtn.cap.material.emissiveIntensity = L && L.done && !menu ? 0.6 + 0.5 * Math.sin(T * 6) : 0.3;
   // Fahne am Haus flattert kurz, wenn ein Wuschel ankommt
   if (homeFlag && homeFlag.userData.wave > 0) { homeFlag.userData.wave -= dt; homeFlag.rotation.y = Math.sin(T * 20) * 0.5 * homeFlag.userData.wave; }
   // HUD dreht sich zur Kamera
@@ -1702,7 +1876,11 @@ function updateFx(dt) {
   hud.lookAt(world.localToWorld(V4));
   hud.visible = mode === 'placed';
   // Knopfkappen
-  for (const b of buttons) { b.push = Math.max(0, b.push - dt * 4); b.cap.position.y = TOP + 0.005 - 0.004 * (b.pressed ? 1 : b.push); }
+  for (const b of buttons) {
+    b.push = Math.max(0, b.push - dt * 4); b.cap.position.y = TOP + 0.005 - 0.004 * (b.pressed ? 1 : b.push);
+    if (b.shake > 0) { b.shake = Math.max(0, b.shake - dt); b.cap.position.x = Math.sin(T * 55) * 0.003 * b.shake / 0.4; }
+    if (b.pulse) b.cap.material.emissiveIntensity = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(T * 4));
+  }
   // Tisch in VR/Desktop
   table.position.set(world.position.x, 0, world.position.z);
   table.rotation.y = world.rotation.y;
@@ -1791,7 +1969,7 @@ cv.addEventListener('pointerdown', e => {
   if (renderer.xr.isPresenting) return;
   initAudio();
   const ray = rayFromEvent(e);
-  const hb = raycaster.intersectObjects(buttons.map(b => b.cap), false)[0];
+  const hb = raycaster.intersectObjects(shownCaps(), false)[0];
   if (hb) { pressButton(hb.object.userData.button); return; }
   if (crowHit(ray.origin.clone(), ray.direction.clone())) { scareCrow(); return; }
   const h = raycastThing(ray.origin.clone(), ray.direction.clone());
@@ -1826,7 +2004,7 @@ cv.addEventListener('pointerleave', () => { mouseLocal = null; });
 addEventListener('keydown', e => { if (e.key === 'r' || e.key === 'R') { desktopRain = true; initAudio(); } });
 addEventListener('keyup', e => { if (e.key === 'r' || e.key === 'R') desktopRain = false; });
 
-loadLevel(0);
+openMenu('worlds');
 
 // ---------- Hauptschleife ----------
 const clock = new THREE.Clock();
@@ -1840,7 +2018,7 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && mode === 'wait' && autoPlace > 0 && --autoPlace === 0 && !placeInFront()) autoPlace = 2;
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  if (mode === 'placed') { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
+  if (mode === 'placed' && !menu) { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
   updateConfetti(dt); updateHud();
   updateFx(dt);
   if (!renderer.xr.isPresenting) controls.update();
