@@ -47,8 +47,9 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
     <summary>Steuerung</summary>
     <ul>
       <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
-      <li><b>Ziel:</b> Deine Wuschel kommen aus der Höhle (A) und sollen ins Haus (B). Sie folgen gern dem Trampelpfad, aber nicht immer: du hütest sie. Mindestens die Hälfte muss ankommen. 12 Level, jedes bringt eine neue Idee.</li>
-      <li><b>Hüten:</b> Hand auf den Tisch = Wand (kostet Kraft, die Leiste lädt in der Luft wieder auf). Zeigen = Lockstern (begrenzt). Zu nah oder eingeklemmt = Panik, dann passen sie nicht mehr auf. Wuschel mit „?“ träumen und laufen geradeaus, Zäune aus Klötzen halten sie auf.</li>
+      <li><b>Ablauf:</b> Erst bauen, dann „Los!“ antippen. Der Anführer mit Krone läuft voraus, alle anderen folgen genau seiner Spur. Mindestens die Hälfte muss ins Haus, 3 Sterne gibt es, wenn alle heil ankommen.</li>
+      <li><b>Bauen:</b> Links neben der Insel liegt der Vorrat (Bretter, Zäune, Klötze, Stufen, Rampen). Antippen, dann liegt das Teil vorn bereit. Eine Rampe überwindet eine Hügelstufe und rastet an der Kante ein.</li>
+      <li><b>Hüten:</b> Hand auf den Tisch = Wand (kostet Kraft), Zeigen = Lockstern. Wackelt ein Wuschel mit „!“ an Kante oder Ufer, hast du 2 Sekunden, ihn zurückzuschubsen. Träumer mit „?“ verlassen die Reihe, Zäune halten sie auf.</li>
       <li><b>Deine Herde:</b> Du startest mit 3 grünen Wuscheln. Wer runterfällt, verirrt sich und kommt nach dem nächsten geschafften Level zurück. In jedem Level wartet ein wilder Wuschel mit Leuchtring: hol ihn ab und bring ihn heim, dann gehört er dir. Farben: Grün = normal, Gelb = Flitzer, Blau = Angsthase, Rot = Dickkopf.</li>
       <li><b>Regen</b> lässt Ranken-Brücken wachsen und treibt Mühlräder an (Zugbrücke). <b>Druckplatten</b> öffnen Tore, solange etwas Schweres darauf liegt. Die <b>Krähe</b> verscheuchst du mit der Hand.</li>
       <li><b>Start in AR:</b> Die Welt erscheint auf Brusthöhe vor dir. „Neu platzieren“ stellt sie auf einen echten Tisch.</li>
@@ -144,6 +145,15 @@ const platformMeshes = [base, grass];
 
 const obstacles = [];          // statische Hindernisse (Bäume) {x,z,r}
 const rivers = [];             // Flüsse {x,z,a,w,len}
+const hills = [];              // Hochebenen {pts:[[x,z]...], h} – Höhe über der Wiese
+function inPoly(x, z, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, zi] = pts[i], [xj, zj] = pts[j];
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
 let pathW = [];                // Weg-Wegpunkte [{x,z}]
 const levelG = new THREE.Group(); world.add(levelG);   // Deko, Weg, Flüsse, Höhle, Haus
 const RIVERBED = TOP - 0.010;
@@ -158,7 +168,18 @@ function inRiver(x, z, margin = 0) {
 }
 function groundAt(x, z) {
   if (x * x + z * z > RS * RS) return -Infinity;
-  return inRiver(x, z) ? RIVERBED : TOP;
+  let g = inRiver(x, z) ? RIVERBED : TOP;
+  for (const h of hills) if (inPoly(x, z, h.pts)) g = Math.max(g, TOP + h.h);
+  return g;
+}
+// Hochebene: oben Gras, Seiten Erde
+const hillTopMat = mat(0x7cc964), hillSideMat = mat(0x9a7048);
+function buildHill(h) {
+  hills.push(h);
+  const sh = new THREE.Shape(h.pts.map(([x, z]) => new THREE.Vector2(x, z)));
+  const geo = new THREE.ExtrudeGeometry(sh, { depth: h.h, bevelEnabled: false });
+  geo.rotateX(Math.PI / 2); geo.translate(0, h.h, 0);
+  const m = new THREE.Mesh(geo, [hillTopMat, hillSideMat]); m.position.y = TOP; levelG.add(m);
 }
 // Nächster Punkt auf dem Weg
 function nearestOnPath(x, z) {
@@ -187,6 +208,8 @@ function randomSpot(maxR = R * 0.72, clear = 0.014, pathClear = 0) {
     if (!obstacles.every(o => (x - o.x) ** 2 + (z - o.z) ** 2 > (o.r + clear) ** 2)) continue;
     if (inRiver(x, z, clear)) continue;
     if (pathClear && pathW.length > 1 && nearestOnPath(x, z).d < pathClear) continue;
+    const g0 = groundAt(x, z);
+    if ([[clear + 0.01, 0], [-clear - 0.01, 0], [0, clear + 0.01], [0, -clear - 0.01]].some(([dx, dz]) => groundAt(x + dx, z + dz) !== g0)) continue;
     return { x, z };
   }
   return { x: 0, z: 0 };
@@ -198,23 +221,25 @@ const bankMat = mat(0x7d5a3a);
 function buildDecor(nTrees, pathClear) {
   for (let i = 0; i < nTrees; i++) {
     const s = randomSpot(R * 0.85, 0.03, pathClear);
-    const t = makeTree(rand(0.85, 1.2)); t.position.set(s.x, TOP, s.z); t.rotation.y = rand(0, 6); levelG.add(t);
+    const t = makeTree(rand(0.85, 1.2)); t.position.set(s.x, groundAt(s.x, s.z), s.z); t.rotation.y = rand(0, 6); levelG.add(t);
     obstacles.push({ x: s.x, z: s.z, r: 0.016 });
   }
   for (let i = 0; i < 26; i++) {
     const s = randomSpot(R * 0.88, 0.006, pathClear ? 0.02 : 0);
-    const f = new THREE.Mesh(flowerGeo, mat(flowerCols[i % 4])); f.position.set(s.x, TOP + 0.002, s.z); levelG.add(f);
+    const f = new THREE.Mesh(flowerGeo, mat(flowerCols[i % 4])); f.position.set(s.x, groundAt(s.x, s.z) + 0.002, s.z); levelG.add(f);
   }
 }
 function buildPath() {
+  const pts = [];
   for (let i = 0; i < pathW.length - 1; i++) {
-    const a = pathW[i], b = pathW[i + 1], L = Math.hypot(b.x - a.x, b.z - a.z);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(L, 0.032).rotateX(-Math.PI / 2), pathMat);
-    m.position.set((a.x + b.x) / 2, TOP + 0.0006, (a.z + b.z) / 2); m.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
-    levelG.add(m);
-    const j = new THREE.Mesh(new THREE.CircleGeometry(0.016, 16).rotateX(-Math.PI / 2), pathMat);
-    j.position.set(b.x, TOP + 0.0006, b.z); levelG.add(j);
+    const a = pathW[i], b = pathW[i + 1], n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.008);
+    for (let k = 0; k < n; k++) pts.push([a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n]);
   }
+  const last = pathW[pathW.length - 1]; pts.push([last.x, last.z]);
+  const dots = new THREE.InstancedMesh(new THREE.CircleGeometry(0.016, 14).rotateX(-Math.PI / 2), pathMat, pts.length);
+  const M = new THREE.Matrix4();
+  pts.forEach(([x, z], k) => { const g = groundAt(x, z); M.makeTranslation(x, (inRiver(x, z) ? TOP : g) + 0.0006, z); dots.setMatrixAt(k, M); });
+  levelG.add(dots);
 }
 function buildRiver(r) {
   rivers.push(r);
@@ -231,14 +256,14 @@ function buildRiver(r) {
 const caveAt = new THREE.Vector3(), homeAt = new THREE.Vector3();
 function buildCaveAndHome() {
   const a = pathW[0], a2 = pathW[1], b = pathW[pathW.length - 1], b2 = pathW[pathW.length - 2];
-  caveAt.set(a.x, TOP, a.z); homeAt.set(b.x, TOP, b.z);
-  const cave = new THREE.Group(); cave.position.set(a.x, TOP, a.z); cave.rotation.y = Math.atan2(a2.x - a.x, a2.z - a.z); levelG.add(cave);
+  caveAt.set(a.x, groundAt(a.x, a.z), a.z); homeAt.set(b.x, groundAt(b.x, b.z), b.z);
+  const cave = new THREE.Group(); cave.position.copy(caveAt); cave.rotation.y = Math.atan2(a2.x - a.x, a2.z - a.z); levelG.add(cave);
   const arch = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.007, 6, 12, Math.PI), mat(0x8d939b)); arch.position.z = -0.008;
   const back = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x7b8189)); back.position.z = -0.022; back.scale.set(1, 0.9, 0.7);
   const hole = new THREE.Mesh(new THREE.CircleGeometry(0.016, 16, 0, Math.PI), new THREE.MeshBasicMaterial({ color: 0x1a1a22 })); hole.position.set(0, 0, -0.0075);
   cave.add(arch, back, hole);
   const lblA = letterSprite('A', '#8ecae6'); lblA.position.set(0, 0.05, -0.01); cave.add(lblA);
-  const home = new THREE.Group(); home.position.set(b.x, TOP, b.z); home.rotation.y = Math.atan2(b2.x - b.x, b2.z - b.z); levelG.add(home);
+  const home = new THREE.Group(); home.position.copy(homeAt); home.rotation.y = Math.atan2(b2.x - b.x, b2.z - b.z); levelG.add(home);
   const walls = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.03), mat(0xfff1d6)); walls.position.set(0, 0.014, -0.016);
   const roof = new THREE.Mesh(new THREE.ConeGeometry(0.031, 0.024, 4), mat(0xe76f51)); roof.rotation.y = Math.PI / 4; roof.position.set(0, 0.04, -0.016);
   const door = new THREE.Mesh(new THREE.PlaneGeometry(0.012, 0.017), new THREE.MeshBasicMaterial({ color: 0x5a3a22 })); door.position.set(0, 0.0085, -0.0009);
@@ -324,6 +349,23 @@ function makeBlock(kind, color, at) {
   if (kind === 'cube') { geo = new THREE.BoxGeometry(0.03, 0.03, 0.03); hx = hy = hz = 0.015; }
   else if (kind === 'plank') { geo = new THREE.BoxGeometry(0.095, 0.012, 0.026); hx = 0.0475; hy = 0.006; hz = 0.013; }
   else if (kind === 'pillar') { geo = new THREE.CylinderGeometry(0.012, 0.012, 0.045, 8); hx = hz = 0.012; hy = 0.0225; }
+  else if (kind === 'fence') { // Zaun: zu hoch zum Drübersteigen, schmal
+    const g = new THREE.Group(), wood = mat(color);
+    [-0.03, 0, 0.03].forEach(x => { const p = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.03, 0.007), wood); p.position.x = x; g.add(p); });
+    [-0.006, 0.007].forEach(y => { const r = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.005, 0.004), wood); r.position.y = y; g.add(r); });
+    const root = new THREE.Group(); root.add(g);
+    return addThing(root, { kind: 'block', piece: 'fence', mats: [wood], hx: 0.036, hy: 0.015, hz: 0.006, r: 0.036, at });
+  }
+  else if (kind === 'step') { geo = new THREE.BoxGeometry(0.032, 0.014, 0.032); hx = hz = 0.016; hy = 0.007; }
+  else if (kind === 'ramp') { // Rampe: steigt entlang +x von 0 auf 4 cm (genau eine Hügelhöhe)
+    const sh = new THREE.Shape([new THREE.Vector2(-0.036, 0), new THREE.Vector2(0.036, 0), new THREE.Vector2(0.036, 0.04)]);
+    geo = new THREE.ExtrudeGeometry(sh, { depth: 0.032, bevelEnabled: false }); geo.translate(0, -0.02, -0.016);
+    const m = new THREE.Mesh(geo, mat(color)); const root = new THREE.Group(); root.add(m);
+    // Querstreifen als Trittstufen
+    for (let k = 1; k < 6; k++) { const x = -0.036 + k * 0.012, y = -0.02 + (x + 0.036) / 0.072 * 0.04;
+      const st = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.002, 0.03), mat(0x5a3d22)); st.position.set(x, y + 0.001, 0); st.rotation.z = Math.atan2(0.04, 0.072); root.add(st); }
+    return addThing(root, { kind: 'block', piece: 'ramp', slope: true, mats: [m.material], hx: 0.036, hy: 0.02, hz: 0.016, r: 0.036, at });
+  }
   else { geo = new THREE.ConeGeometry(0.024, 0.03, 4); geo.rotateY(Math.PI / 4); hx = hz = 0.017; hy = 0.015; }
   const m = new THREE.Mesh(geo, mat(color));
   const root = new THREE.Group(); root.add(m);
@@ -606,7 +648,7 @@ function updateCrow(dt) {
   };
   if (C.state === 'off') {
     C.g.visible = false; C.shadow.visible = false;
-    if (L.done) return;
+    if (L.done || L.phase === 'build') return;
     C.timer -= dt; if (C.timer > 0) return;
     C.target = pickCrowTarget();
     if (!C.target) { C.timer = 3; return; }
@@ -654,60 +696,63 @@ function updateCrow(dt) {
 // Weg: Wegpunkte von A nach B (Trampelpfad). Flüsse: x,z Mitte, a Fließrichtung (rad), w Breite, len Länge.
 // Alle Level werden gehütet: die Wuschel laufen frei, bleiben aber gern auf dem Trampelpfad.
 // Welt „Gemäßigt“: jedes Level bringt genau eine neue Idee (neu/how), die späteren kombinieren sie.
-//  1 Hüten → 2 Zaun bauen → 3 Brücke → 4 Suchen → 5 Druckplatte → 6 Stapeln
-//  7 Regen/Ranke → 8 Planke umlegen → 9 Mühle → 10 Krähe → 11 + 12 alles zusammen
+//  1 Bauen+Hüten → 2 Zäune → 3 Brücke → 4 Suchen → 5 Rampe → 6 Druckplatte → 7 Stapeln
+//  8 Regen → 9 Berg und Tal → 10 Mühle → 11 Krähe → 12 Finale
 // count = höchstens so viele Wuschel aus deiner Herde, wild = wilder Wuschel [x, z, Art] zum Einsammeln
 const LEVELS = [
-  { id: 'steine', name: 'Erste Herde', neu: 'Hüten', how: 'Hand auf den Tisch = Wand, kostet Kraft. Zeigen = Lockstern',
-    tip: 'Die Wuschel folgen gern dem Pfad, aber nicht immer. Bring mindestens die Hälfte ins Haus.',
-    path: [[-0.165, 0.05], [0.165, -0.05]], count: 6, lures: 1, wild: [0.03, 0.12, 'gruen'], par: 45, calm: true },
-  { id: 'turm', name: 'Zaun bauen', neu: 'Zaun bauen', how: 'Träumer mit „?“ passen nicht auf. Ein Zaun aus Klötzen hält sie',
-    tip: 'Der Pfad führt an der Kante entlang. Stell die Klötze als Zaun an den Rand.',
-    path: [[-0.15, 0.08], [-0.09, 0.14], [0.02, 0.16], [0.12, 0.11]], towers: [[-0.02, -0.01, 3], [0.06, 0.03, 3]],
-    count: 6, lures: 1, wild: [0.05, -0.1, 'gelb'], par: 55 },
-  { id: 'bruecke', name: 'Die Brücke', neu: 'Brücken bauen', how: 'Leg die Planke quer über den Fluss, beide Enden aufs Ufer',
-    tip: 'Wuschel können nicht schwimmen. Erst die Brücke, dann die Herde.',
+  { id: 'steine', name: 'Erste Herde', neu: 'Bauen, dann hüten', how: 'Erst bauen, dann „Los!“. Alle folgen dem Anführer mit der Krone',
+    tip: 'Lenk den Anführer mit der Hand oder einem Lockstern, die anderen laufen ihm im Gänsemarsch nach.',
+    path: [[-0.165, 0.05], [0.165, -0.05]], count: 6, lures: 1, wild: [0.03, 0.12, 'gruen'], calm: true },
+  { id: 'turm', name: 'Zaun bauen', neu: 'Zäune', how: 'Tipp links auf den Vorrat, dann liegt ein Zaun vorn bereit',
+    tip: 'Ein Träumer mit „?“ verlässt die Reihe. Zäune an der Kante halten ihn auf. Wackelt einer: schnell zurückschubsen!',
+    path: [[-0.15, 0.08], [-0.09, 0.14], [0.02, 0.16], [0.12, 0.11]], kit: { fence: 4 }, dream: true,
+    count: 6, lures: 1, wild: [0.05, -0.1, 'gelb'] },
+  { id: 'bruecke', name: 'Die Brücke', neu: 'Brücken bauen', how: 'Hol ein Brett aus dem Vorrat und leg es quer über den Fluss',
+    tip: 'Wuschel können nicht schwimmen. Erst die Brücke, dann „Los!“.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: 0.03, z: 0, a: Math.PI / 2, w: 0.032, len: 0.36 }],
-    planks: [[-0.07, 0.11, 0.4]], count: 6, lures: 1, wild: [0.11, 0.1, 'gruen'], par: 55 },
+    kit: { plank: 1 }, count: 6, lures: 1, wild: [0.11, 0.1, 'gruen'] },
   { id: 'zweifluesse', name: 'Versteckte Planke', neu: 'Suchen', how: 'Nicht alles liegt offen herum: schau unter die Felsen',
     tip: 'Zwei Flüsse, aber nur eine Planke zu sehen. Die zweite liegt unter einem Felsen.',
     path: [[-0.17, 0.09], [0, 0.09], [0, -0.09], [0.17, -0.09]],
     rivers: [{ x: -0.085, z: 0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }, { x: 0.085, z: -0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }],
-    planks: [[-0.08, -0.06, 0.2], [0.075, 0.06, -0.3]], boulders: [[0.075, 0.06, 0.06]], count: 6, lures: 1, wild: [-0.12, -0.1, 'blau'], par: 70 },
+    planks: [[-0.08, -0.06, 0.2], [0.075, 0.06, -0.3]], boulders: [[0.075, 0.06, 0.06]], count: 6, lures: 1, wild: [-0.12, -0.1, 'blau'] },
+  { id: 'hoch', name: 'Auf den Hügel', neu: 'Rampen', how: 'Hohes Ende an die Kante legen, dann rastet die Rampe ein',
+    tip: 'Das Haus steht oben auf dem Hügel. Der Pfad zeigt, wo die Rampe hinmuss.',
+    path: [[-0.16, 0.06], [-0.02, 0.02], [0.14, -0.05]],
+    hills: [{ pts: [[0.05, -0.18], [0.16, -0.12], [0.185, -0.02], [0.15, 0.07], [0.06, 0.05], [0.03, -0.06]], h: 0.04 }],
+    kit: { ramp: 1 }, count: 6, lures: 1, wild: [-0.06, -0.12, 'rot'] },
   { id: 'tor', name: 'Das Tor', neu: 'Druckplatte', how: 'Das Tor ist offen, solange etwas Schweres auf der Platte liegt',
     tip: 'Ein Tor versperrt den Pfad. Der Fels passt genau auf die graue Platte.',
     path: [[-0.16, 0.08], [0, -0.02], [0.16, 0.06]], gates: [{ seg: 2, t: 0.5, plate: [0.03, 0.13] }],
-    boulders: [[-0.07, 0.11]], count: 6, lures: 1, wild: [0.1, -0.08, 'rot'], par: 55 },
+    boulders: [[-0.07, 0.11]], count: 6, lures: 1, wild: [0.1, -0.08, 'gruen'] },
   { id: 'schwer', name: 'Doppelt schwer', neu: 'Stapeln', how: 'Die Lämpchen an der Platte zeigen, wie viele Dinge draufmüssen',
-    tip: 'Diese Platte braucht zwei Dinge übereinander. Die Klötze passen gut.',
+    tip: 'Diese Platte braucht zwei Klötze übereinander. Hol sie aus dem Vorrat.',
     path: [[-0.17, 0.06], [0, -0.04], [0.17, 0.06]], gates: [{ seg: 2, t: 0.55, plate: [0, 0.11], need: 2 }],
-    towers: [[-0.09, -0.07, 2]], count: 6, lures: 1, wild: [-0.03, -0.14, 'gruen'], par: 60 },
+    kit: { cube: 2 }, count: 6, lures: 1, wild: [-0.03, -0.14, 'gelb'] },
   { id: 'regen', name: 'Regenmacher', neu: 'Regen', how: 'Flache Hand über die Welt halten, Handfläche nach unten',
     tip: 'Kein Brett weit und breit. Lass es über dem Samen am Ufer regnen, bis die Ranke drüben ist.',
     path: [[-0.17, 0.02], [0.17, 0.02]], rivers: [{ x: 0.02, z: 0.02, a: Math.PI / 2, w: 0.04, len: 0.36 }],
-    vines: [{ x: 0.02, z: 0.02 }], count: 6, lures: 1, wild: [0.11, 0.11, 'gelb'], par: 55 },
-  { id: 'stopp', name: 'Nur ein Brett', neu: 'Planke umlegen', how: 'Die Wuschel warten am Ufer. Erst umlegen, wenn keiner drauf ist',
-    tip: 'Nur eine Planke für zwei Flüsse. Bring die Herde Fluss für Fluss rüber.',
-    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.065, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
-    planks: [[-0.003, 0.11, 1.2]], count: 6, lures: 2, wild: [-0.002, -0.12, 'blau'], par: 75 },
+    vines: [{ x: 0.02, z: 0.02 }], count: 6, lures: 1, wild: [0.11, 0.11, 'blau'] },
+  { id: 'stufen', name: 'Berg und Tal', neu: 'Runter und rauf', how: 'Auch runter geht es nur über eine Rampe, springen tun Wuschel nicht',
+    tip: 'Die Höhle liegt auf dem einen Hügel, das Haus auf dem anderen. Du brauchst beide Rampen.',
+    path: [[-0.15, 0.04], [0, 0], [0.15, -0.04]],
+    hills: [{ pts: [[-0.185, -0.06], [-0.08, -0.06], [-0.08, 0.1], [-0.15, 0.12], [-0.185, 0.05]], h: 0.04 },
+            { pts: [[0.075, -0.11], [0.165, -0.12], [0.185, -0.03], [0.165, 0.06], [0.075, 0.06]], h: 0.04 }],
+    kit: { ramp: 2 }, count: 7, lures: 1, wild: [0.0, 0.13, 'rot'] },
   { id: 'muehle', name: 'Die Mühle', neu: 'Mühlrad', how: 'Regen aufs Rad senkt die Brücke, ohne Regen geht sie hoch',
-    tip: 'Halt die Brücke unten, solange Wuschel drauf sind. Sonst fallen sie ins Wasser.',
+    tip: 'Halt die Brücke unten, solange Wuschel drauf sind. Am besten erst regnen lassen, dann „Los!“.',
     path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
-    mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 6, lures: 2, wild: [-0.1, 0.09, 'rot'], par: 65 },
+    mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 7, lures: 2, wild: [-0.1, 0.09, 'gruen'] },
   { id: 'kraehe', name: 'Krähenalarm', neu: 'Krähe', how: 'Greif mit der Hand nach der Krähe, dann lässt sie los und fliegt weg',
-    tip: 'Eine Krähe klaut Planken und Wuschel. Pass auf und verscheuch sie.',
+    tip: 'Eine Krähe klaut Planken und Wuschel. Ein Ersatzbrett liegt im Vorrat.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.06, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
-    planks: [[-0.13, 0.075, 1.4], [0.005, -0.12, -0.9]], crow: 12, crowEvery: 14, count: 7, lures: 2, wild: [0.13, 0.08, 'gruen'], par: 80 },
-  { id: 'regentor', name: 'Ranke und Turm', tip: 'Regen für die Ranke, zwei Klötze für die Platte. Und die Krähe schaut auch vorbei.',
-    path: [[-0.17, -0.06], [0, -0.06], [0, 0.08], [0.17, 0.08]],
-    rivers: [{ x: -0.09, z: -0.06, a: Math.PI / 2, w: 0.04, len: 0.14 }], vines: [{ x: -0.09, z: -0.06 }],
-    gates: [{ seg: 3, t: 0.5, plate: [0.09, -0.06], need: 2 }], towers: [[0.06, 0.0, 2]],
-    crow: 22, crowEvery: 18, count: 8, lures: 2, wild: [-0.13, 0.08, 'gelb'], par: 95 },
-  { id: 'finale', name: 'Finale', tip: 'Mühle, schwere Platte und Krähe. Viel Glück, Riese!',
-    path: [[-0.16, -0.1], [-0.04, 0.06], [0.06, -0.06], [0.16, 0.1]],
-    rivers: [{ x: -0.1, z: -0.02, a: -0.6435, w: 0.036, len: 0.14 }],
-    mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1], need: 2 }],
-    boulders: [[0.1, -0.06]], towers: [[0.14, -0.02, 2]], crow: 18, crowEvery: 16, count: 8, lures: 2, wild: [0.0, 0.15, 'blau'], par: 110 },
+    planks: [[-0.13, 0.075, 1.4], [0.005, -0.12, -0.9]], kit: { plank: 1 }, crow: 10, crowEvery: 14, count: 8, lures: 2, wild: [0.13, 0.08, 'gelb'] },
+  { id: 'finale', name: 'Finale', tip: 'Rampe vom Hügel, Mühle, schwere Platte und die Krähe. Viel Glück, Riese!',
+    path: [[-0.15, -0.1], [-0.04, 0.06], [0.06, -0.06], [0.16, 0.08]],
+    hills: [{ pts: [[-0.185, -0.02], [-0.185, -0.09], [-0.14, -0.16], [-0.06, -0.17], [-0.07, -0.11], [-0.12, -0.06]], h: 0.04 }],
+    rivers: [{ x: 0.01, z: 0.0, a: 0.694, w: 0.036, len: 0.13 }],
+    mills: [{ x: 0.01, z: 0.0, wheel: [0.07, 0.1] }], gates: [{ seg: 3, t: 0.55, plate: [0.16, -0.06], need: 2 }],
+    kit: { ramp: 1, cube: 2, fence: 2 }, crow: 18, crowEvery: 18, count: 8, lures: 2, wild: [-0.05, 0.14, 'blau'] },
   { id: 'wiese', name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
 ];
 let L = null, levelIdx = 0;
@@ -747,7 +792,7 @@ function herdSummary() {
 function clearLevel() {
   for (const inp of allInputs) release(inp);
   while (things.length) removeThing(things[0]);
-  levelG.clear(); obstacles.length = 0; rivers.length = 0;
+  levelG.clear(); obstacles.length = 0; rivers.length = 0; hills.length = 0;
   surfaces.length = 0; gates.length = 0; vines.length = 0; mills.length = 0;
   crow.state = 'off'; crow.carry = null; crow.g.visible = false; crow.shadow.visible = false;
   beacon.active = false; beaconG.visible = false; pathW = [];
@@ -757,7 +802,7 @@ function loadLevel(i) {
   clearLevel(); menu = null; refreshMenu();
   crow.timer = def.crow || 0;
   pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
-  L = { def, sandbox: !!def.sandbox, herd: !def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: 0, spawned: 0, spawnT: 1.2, done: false, stars: 0, lures: def.lures ?? 1, power: [1, 1], tired: [false, false], herding: [false, false], readyFlash: [0, 0], queue: [], team: 0, need: 0, wild: null, wildHome: false, back: 0 };
+  L = { def, sandbox: !!def.sandbox, herd: !def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: 0, spawned: 0, spawnT: 1.2, done: false, stars: 0, lures: def.lures ?? 1, power: [1, 1], tired: [false, false], herding: [false, false], readyFlash: [0, 0], phase: def.sandbox ? 'play' : 'build', kit: def.kit ? { ...def.kit } : null, leader: null, chain: [], trail: [], cum: [0], queue: [], team: 0, need: 0, wild: null, wildHome: false, back: 0 };
   if (L.herd) {
     // Wer in diesem Level verloren ging, bleibt bei einem Neustart verirrt
     herd.members.forEach(m => { if (m.lost === 'neu') m.lost = 'alt'; });
@@ -766,6 +811,7 @@ function loadLevel(i) {
     saveHerd();
     L.queue = avail.slice(0, def.count || 6); L.team = L.toSpawn = L.queue.length; L.need = Math.ceil(L.team / 2);
   }
+  refreshKit(); nextBtn.lbl.userData.draw([L.phase === 'build' ? 'Los!' : 'Weiter']);
   if (L.sandbox) {
     const pond = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4cc9f0, roughness: .15, metalness: .1 }));
     pond.position.set(0.07, TOP + 0.0008, -0.06); levelG.add(pond);
@@ -775,21 +821,27 @@ function loadLevel(i) {
     for (let n = 0; n < 4; n++) makeRock();
     for (let n = 0; n < 6; n++) makeCreature(creatureCols[n]);
   } else {
+    (def.hills || []).forEach(h => buildHill({ ...h }));
     (def.rivers || []).forEach(r => buildRiver({ ...r }));
     buildPath(); buildCaveAndHome();
     (def.gates || []).forEach(buildGate); (def.vines || []).forEach(buildVine); (def.mills || []).forEach(buildMill);
     // Bäume nicht auf Planken, Felsen oder Türme setzen: kurz als Hindernis vormerken
     const nObs = obstacles.length;
-    [...(def.planks || []), ...(def.boulders || []), ...(def.towers || [])].forEach(([x, z]) => obstacles.push({ x, z, r: 0.045 }));
+    [...(def.planks || []), ...(def.boulders || []), ...(def.towers || []), ...(def.wild ? [def.wild] : [])].forEach(([x, z]) => obstacles.push({ x, z, r: 0.045 }));
     buildDecor(5, 0.045);
     obstacles.length = nObs;
     (def.planks || []).forEach(([x, z, yaw]) => makeBlock('plank', 0xc8814a, { x, z, yaw, y: TOP + 0.01 }));
     (def.towers || []).forEach(([x, z, n]) => { for (let k = 0; k < n; k++) makeBlock('cube', blockCols[k % 6], { x, z, yaw: 0, y: TOP + 0.016 + k * 0.032 }); });
     (def.boulders || []).forEach(([x, z, y]) => makeBoulder({ x, z, yaw: rand(0, 6), y: TOP + (y || 0.03) }));
     if (def.wild && !herd.wild[def.id]) makeWild(def.wild);
+    L.trail = [{ x: caveAt.x, z: caveAt.z }]; L.cum = [0];
   }
   showHint('level');
   tone(523, 784, 0.2, 'triangle', 0.08);
+}
+function startHerd() {
+  L.phase = 'play'; L.spawnT = 0.2; nextBtn.lbl.userData.draw(['Weiter']); hintT = Math.min(hintT, 0.3);
+  [523, 659, 784].forEach((f, k) => setTimeout(() => tone(f, f * 1.01, 0.12, 'triangle', 0.1), k * 80));
 }
 function nextLevel() {
   const n = levelIdx + 1;
@@ -810,8 +862,8 @@ function checkEnd() {
 function checkWin() {
   if (L.done) return;
   L.done = true;
-  const par = L.def.par * (0.5 + L.team / 12), all = L.saved === L.team;
-  L.stars = all && L.time <= par ? 3 : all ? 2 : 1;
+  // Sterne nur fürs Retten: 3 = alle, 2 = höchstens einer verirrt, 1 = geschafft
+  L.stars = L.saved >= L.team ? 3 : L.saved >= L.team - 1 ? 2 : 1;
   // Verirrte aus früheren Leveln kommen zurück, die von heute verirren sich bis zum nächsten Erfolg
   L.returned = 0;
   herd.members.forEach(m => { if (m.lost === 'alt') { delete m.lost; L.returned++; } else if (m.lost === 'neu') m.lost = 'alt'; });
@@ -832,14 +884,72 @@ const placeBtn = makeButton(SX, 0x3b82f6, 'Neu platzieren', () => { if (renderer
 const menuBtn = makeButton(SX, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'), 0, SZ(1));
 const restartBtn = makeButton(SX, 0xff8fab, 'Neustart', () => loadLevel(levelIdx), 0, SZ(2));
 const pauseBtn = makeButton(SX, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); }, 0, SZ(3));
-const nextBtn = makeButton(SX, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && ((L.done && !L.failed) || L.sandbox)) ? 0 : 1.0, SZ(4));
+const nextBtn = makeButton(SX, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0, SZ(4));
 const resetBtn = makeButton(SX, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3, SZ(2));
+// ---------- Bauvorrat: links neben der Insel, antippen = Teil liegt bereit ----------
+const KIT = { plank: { name: 'Brett', col: 0xc8814a }, fence: { name: 'Zaun', col: 0x9c6b3c }, cube: { name: 'Klotz', col: 0x06d6a0 },
+  step: { name: 'Stufe', col: 0xf4a261 }, ramp: { name: 'Rampe', col: 0xd9a066 } };
+const kitG = new THREE.Group(); frontG.add(kitG);
+const kitBtns = {};
+Object.keys(KIT).forEach((k, n) => {
+  const b = makeButton(-SX - 0.05, KIT[k].col, KIT[k].name, () => takeFromKit(k), 0, SZ(n));
+  kitG.add(b.g); b.lbl.position.x = -0.05; // Schild links, damit es nicht über die Insel ragt
+  // kleines Modell des Teils auf dem Knopf
+  const ico = k === 'plank' ? new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.003, 0.008), mat(KIT[k].col))
+    : k === 'fence' ? new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.008, 0.003), mat(0x5a3d22))
+    : k === 'cube' ? new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), mat(0xef476f))
+    : k === 'step' ? new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.005, 0.012), mat(0x8a5a2b))
+    : new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.01, 3), mat(0x8a5a2b));
+  ico.position.y = 0.009; b.cap.add(ico);
+  kitBtns[k] = b;
+});
+function refreshKit() {
+  const kit = L && L.kit;
+  kitG.visible = !!kit && !menu && Object.values(kit).some(v => v > 0 || v === 0);
+  for (const k in kitBtns) {
+    const n = kit ? (kit[k] ?? -1) : -1, b = kitBtns[k];
+    b.g.visible = n >= 0 && !menu;
+    if (n >= 0) { b.lbl.userData.draw([`${KIT[k].name} ×${n}`]); b.cap.material.color.setHex(n > 0 ? KIT[k].col : 0x59616c); b.cap.material.emissive.setHex(n > 0 ? KIT[k].col : 0x000000); }
+  }
+}
+function takeFromKit(k) {
+  if (!L || !L.kit || !(L.kit[k] > 0)) { tone(220, 160, 0.15, 'square', 0.05); return; }
+  // freier Platz an der Inselkante zum Spieler hin
+  V1.set(rand(-0.06, 0.06), 0, R * 0.72).applyAxisAngle(UP, uiYaw || 0);
+  let best = null;
+  for (let tries = 0; tries < 30 && !best; tries++) {
+    const x = V1.x + rand(-0.03, 0.03), z = V1.z + rand(-0.03, 0.03);
+    if (groundAt(x, z) !== TOP || inRiver(x, z, 0.03) || things.some(o => Math.hypot(o.root.position.x - x, o.root.position.z - z) < 0.05)) continue;
+    best = { x, z };
+  }
+  best = best || randomSpot(R * 0.7, 0.03, 0.03);
+  L.kit[k]--; refreshKit();
+  const t = makeBlock(k, KIT[k].col === 0x06d6a0 ? blockCols[(L.kitUsed = (L.kitUsed || 0) + 1) % 6] : KIT[k].col, { x: best.x, z: best.z, yaw: (uiYaw || 0) + (k === 'ramp' ? 0 : Math.PI / 2), y: groundAt(best.x, best.z) + 0.06 });
+  t.kit = k;
+  [660, 880].forEach((f, i) => setTimeout(() => tone(f, f, 0.08, 'triangle', 0.06), i * 60));
+}
 
 // ---------- Hinweis-Tafel, HUD, Konfetti ----------
 // ---------- Neu-Karte: stellt die neue Idee eines Levels mit Symbol vor ----------
 // Symbole werden selbst gezeichnet (keine Emoji, die sehen je nach Gerät anders aus)
 const ICONS = {
   steine(c) { ICONS.hirte1(c); },
+  hoch(c) { // Hügel mit Rampe, Wuschel läuft hoch
+    c.fillStyle = '#9a7048'; c.fillRect(6, -6, 56, 46); c.fillStyle = '#7cc964'; c.fillRect(6, -14, 56, 10);
+    c.fillStyle = '#d9a066'; c.beginPath(); c.moveTo(-50, 40); c.lineTo(6, 40); c.lineTo(6, -6); c.closePath(); c.fill();
+    c.strokeStyle = '#5a3d22'; c.lineWidth = 3; for (let k = 1; k < 5; k++) { const x = -50 + k * 11; c.beginPath(); c.moveTo(x, 40 - k * 9.2 - 2); c.lineTo(x + 4, 40 - k * 9.2 - 5); c.stroke(); }
+    c.fillStyle = '#8fd694'; c.beginPath(); c.arc(-18, 6, 11, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(-14, 3, 3.5, 0, Math.PI * 2); c.fill();
+    ic_arrow(c, -30, -24, -4, -44);
+  },
+  stufen(c) { // zwei Hügel, Tal dazwischen
+    c.fillStyle = '#9a7048'; c.fillRect(-62, -4, 34, 44); c.fillRect(28, -4, 34, 44);
+    c.fillStyle = '#7cc964'; c.fillRect(-62, -12, 34, 9); c.fillRect(28, -12, 34, 9);
+    c.fillStyle = '#d9a066';
+    c.beginPath(); c.moveTo(-28, -4); c.lineTo(-28, 40); c.lineTo(2, 40); c.closePath(); c.fill();
+    c.beginPath(); c.moveTo(28, -4); c.lineTo(28, 40); c.lineTo(-2, 40); c.closePath(); c.fill();
+    ic_arrow(c, -40, -30, -10, -50); ic_arrow(c, 10, -50, 40, -30);
+  },
   greifen(c) { // Fels und greifende Finger
     ic_rock(c, 0, 18, 30);
     c.strokeStyle = '#ffd7b5'; c.lineWidth = 12; c.lineCap = 'round';
@@ -849,7 +959,7 @@ const ICONS = {
   turm(c) { // Zaun aus Klötzen an der Kante, Wuschel mit „?“
     c.fillStyle = '#6fbf5a'; c.beginPath(); c.moveTo(-60, 40); c.lineTo(60, 40); c.lineTo(60, -10); c.quadraticCurveTo(0, -30, -60, -10); c.fill();
     c.fillStyle = '#5a3d22'; c.fillRect(-60, 40, 120, 12);
-    ['#ef476f', '#06d6a0', '#ffd166', '#4cc9f0'].forEach((col, k) => ic_box(c, -42 + k * 28, 24, 24, col));
+    c.fillStyle = '#9c6b3c'; [-44, -20, 4, 28, 50].forEach(x => c.fillRect(x - 4, 6, 8, 34)); c.fillRect(-50, 12, 106, 6); c.fillRect(-50, 26, 106, 6);
     c.fillStyle = '#ffd166'; c.beginPath(); c.arc(4, -22, 13, 0, Math.PI * 2); c.fill();
     c.fillStyle = '#fff'; c.beginPath(); c.arc(-2, -50, 13, 0, Math.PI * 2); c.fill();
     c.fillStyle = '#3a86c8'; c.font = '800 20px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('?', -2, -49);
@@ -996,7 +1106,7 @@ function showHint(kind) {
     if (L.returned) extra.push(`${L.returned} Verirrte sind zurück`);
     if (L.splashes) extra.push(`${L.splashes} verirrt, sie kommen nach dem nächsten Level zurück`);
     hint.userData.draw([`Geschafft! ${starStr(L.stars)}  ·  ${L.saved}/${L.team} zu Hause`, ...extra.slice(0, 2),
-      L.stars < 3 ? (L.saved < L.team ? 'Für mehr Sterne: alle heil nach Hause bringen' : `Für 3 Sterne: schneller als ${fmtTime(L.def.par * (0.5 + L.team / 12))}`) : 'Alle drei Sterne!']);
+      L.stars < 3 ? 'Für 3 Sterne: alle heil nach Hause bringen' : 'Alle drei Sterne!']);
     hintT = 9; return;
   }
   if (kind === 'wild') { drawTypeCard(hint, L.wild, true); hintT = 9; return; }
@@ -1013,13 +1123,14 @@ function updateHud() {
   else if (menu === 'levels') lines = [`Welt: ${curWorld.name}  ·  ★ ${worldStars(curWorld)}/${worldMax(curWorld)}`, `Herde: ${herdAvail().length} Wuschel${herdLost() ? `, ${herdLost()} verirrt` : ''}  ·  Wähle ein Level`];
   else if (L.sandbox) lines = ['Spielwiese', '„Weiter“ oder „Menü“ = zur Levelauswahl'];
   else if (L.failed) lines = [`Level ${levelIdx + 1} nicht geschafft`, `${L.saved}/${L.team} zu Hause, nötig ${L.need}  ·  „Neustart“ antippen`];
-  else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${L.saved}/${L.team} zu Hause  ·  ${fmtTime(L.time)}  ·  „Weiter“ antippen`];
+  else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${L.saved}/${L.team} zu Hause  ·  „Weiter“ antippen`];
   else if (L.herd) {
     const bar = i => { const n = Math.round(L.power[i] * 6); return L.tired[i] ? 'müde!' : '▮'.repeat(n) + '▯'.repeat(6 - n); };
     const hn = i => xrInputs[i].source?.handedness === 'left' ? 'L' : xrInputs[i].source?.handedness === 'right' ? 'R' : (i ? 'R' : 'L');
     const kraft = renderer.xr.isPresenting ? `${hn(0)} ${bar(0)}  ${hn(1)} ${bar(1)}` : `Kraft ${bar(0)}`;
     const w = !L.wild ? '' : L.wildHome ? '  ·  Wilder: zu Hause ✓' : L.wildLost ? '  ·  Wilder: weg' : '  ·  Wilder Wuschel!';
-    lines = [`Level ${levelIdx + 1}/${WORLDS[0].levels.length} · ${L.def.name}  ·  Zu Hause ${L.saved}/${L.team} (nötig ${L.need})  ·  ${fmtTime(L.time)}`,
+    if (L.phase === 'build') lines = [`Level ${levelIdx + 1}/${WORLDS[0].levels.length} · ${L.def.name}  ·  Bauphase`, `Bau in Ruhe den Weg, dann „Los!“ antippen  ·  ${L.team} Wuschel warten`];
+    else lines = [`Level ${levelIdx + 1}/${WORLDS[0].levels.length} · ${L.def.name}  ·  Zu Hause ${L.saved}/${L.team} (nötig ${L.need})`,
       `${kraft}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}${w}`];
   }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
@@ -1142,7 +1253,7 @@ function buildLevelTiles() {
 function refreshMenu() {
   worldsG.visible = menu === 'worlds'; levelsG.visible = menu === 'levels';
   restartBtn.g.visible = nextBtn.g.visible = pauseBtn.g.visible = !menu;
-  userPause = false; pauseBtn.lbl.userData.draw(['Pause']);
+  userPause = false; pauseBtn.lbl.userData.draw(['Pause']); if (typeof refreshKit === 'function') refreshKit();
   menuBtn.g.visible = menu !== 'worlds';
   resetBtn.g.visible = menu === 'worlds';
   menuBtn.lbl.userData.draw([menu === 'levels' ? 'Welten' : 'Menü']);
@@ -1711,19 +1822,42 @@ function support(t, x, z, maxTop) {
     if (o === t || o.held || o.onFloor) continue;
     if (o.carried) continue;
     if (o.kind === 'creature' && L && !L.sandbox) continue; // im Level liegt nichts auf den Wuscheln
-    const top = o.root.position.y + o.hy;
-    if (top > maxTop + 0.004 || top <= s) continue;
+    let top = o.root.position.y + o.hy;
     V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
+    if (o.slope && t.kind === 'creature') top = o.root.position.y - o.hy + clamp((V3.x + o.hx) / (2 * o.hx), 0, 1) * 2 * o.hy;
+    if (top > maxTop + 0.004 || top <= s) continue;
     const m = t.r * 0.45;
     if (Math.abs(V3.x) < o.hx + m && Math.abs(V3.z) < o.hz + m) s = top;
   }
   return s;
+}
+// Rampe rastet an der Klippe ein: hohes Ende bündig an die Kante, unteres Ende auf der Wiese
+function snapRamp(t) {
+  if (!hills.length) return;
+  const p = t.root.position;
+  E1.setFromQuaternion(t.root.quaternion, 'YXZ');
+  for (const flip of [0, Math.PI]) {
+    const yaw = E1.y + flip, ax = Math.cos(yaw), az = -Math.sin(yaw);
+    let edge = null;
+    for (let d = -0.05; d <= 0.09; d += 0.002) {
+      const g0 = groundAt(p.x + ax * d, p.z + az * d), g1 = groundAt(p.x + ax * (d + 0.002), p.z + az * (d + 0.002));
+      if (Math.abs(g0 - TOP) < 0.001 && g1 > TOP + 0.03) { edge = d + 0.001; break; }
+    }
+    if (edge === null) continue;
+    const c = edge - t.hx - 0.0015, nx = p.x + ax * c, nz = p.z + az * c;
+    const lx = nx - ax * t.hx, lz = nz - az * t.hx;
+    if (Math.abs(groundAt(lx, lz) - TOP) > 0.001 || inRiver(lx, lz)) continue;
+    p.set(nx, TOP + t.hy, nz); t.root.quaternion.setFromAxisAngle(UP, yaw); t.resting = true;
+    [880, 1320].forEach((f, k) => setTimeout(() => tone(f, f, 0.07, 'triangle', 0.07), k * 60));
+    return;
+  }
 }
 function updateThings(dt) {
   const floorL = (0 - world.position.y) / world.scale.x;
   for (const t of things) {
     if (t.held || t.carried) continue;
     const p = t.root.position;
+    if (t.onFloor && t.kit && L && L.kit) { L.kit[t.kit]++; removeThing(t); refreshKit(); continue; }
     if (t.onFloor) { t.respawnT -= dt; if (t.respawnT <= 0) dropIn(t); continue; }
     if (!t.resting) {
       const prevBottom = p.y - t.hy;
@@ -1734,7 +1868,7 @@ function updateThings(dt) {
       if (sup > -Infinity && bottom <= sup && t.vel.y <= 0) {
         p.y = sup + t.hy;
         if (t.vel.y < -0.35) { tone(160 + Math.random() * 80, 110, 0.06, 'sine', Math.min(0.18, -t.vel.y * 0.08)); t.vel.y *= -0.3; t.vel.x *= 0.6; t.vel.z *= 0.6; }
-        else { t.vel.set(0, 0, 0); t.resting = true; }
+        else { t.vel.set(0, 0, 0); t.resting = true; if (t.piece === 'ramp') snapRamp(t); }
       } else if (bottom <= floorL) {
         p.y = floorL + t.hy; t.vel.set(0, 0, 0); t.onFloor = true; t.respawnT = 3;
         tone(130, 60, 0.18, 'sine', 0.2);
@@ -1750,20 +1884,22 @@ function updateThings(dt) {
 // ---------- Wuschel-KI ----------
 function blockedAt(c, x, z) {
   const bottom = c.root.position.y - c.hy;
+  if (hills.length && groundAt(x, z) > bottom + 0.021) return true; // Klippe
   for (const g of gates) {
     if (g.open > 0.9) continue;
     const [lx, lz] = toLocalXZ(x - g.x, z - g.z, g.yaw);
     if (Math.abs(lx) < 0.026 && Math.abs(lz) < 0.004 + c.r) return true;
   }
-  if (bottom < TOP + 0.004) {
-    if ((!L || L.sandbox) && x * x + z * z > (RS - 0.015) ** 2) return true;
+  if ((!L || L.sandbox) && bottom < TOP + 0.004 && x * x + z * z > (RS - 0.015) ** 2) return true;
+  if (bottom < TOP + 0.06) {
     for (const o of obstacles) if ((x - o.x) ** 2 + (z - o.z) ** 2 < (o.r + 0.01) ** 2) return true;
   }
   for (const o of things) {
     if (o === c || o.held || o.onFloor || o.kind === 'creature') continue;
-    if (o.root.position.y + o.hy <= bottom + (L && !L.sandbox ? 0.021 : 0.006)) continue; // flache Dinge (Planken) kann man betreten
-    if (o.root.position.y - o.hy > c.root.position.y + c.hy) continue;
     V3.set(x - o.root.position.x, 0, z - o.root.position.z).applyQuaternion(Q2.copy(o.root.quaternion).invert());
+    const otop = o.slope ? o.root.position.y - o.hy + clamp((V3.x + o.hx) / (2 * o.hx), 0, 1) * 2 * o.hy : o.root.position.y + o.hy;
+    if (otop <= bottom + (L && !L.sandbox ? 0.021 : 0.006)) continue; // flache Dinge (Planken, Rampen) kann man betreten
+    if (o.root.position.y - o.hy > c.root.position.y + c.hy) continue;
     if (Math.abs(V3.x) < o.hx + c.r * 0.8 && Math.abs(V3.z) < o.hz + c.r * 0.8) return true;
   }
   return false;
@@ -1856,11 +1992,14 @@ function spawnWalker() {
   c.root.position.set(caveAt.x, TOP + c.hy, caveAt.z); c.resting = true; c.vel.set(0, 0, 0);
   c.root.quaternion.setFromAxisAngle(UP, Math.atan2(b.x - a.x, b.z - a.z));
   c.popT = 0.3; c.body.scale.setScalar(0.2);
+  c.root.position.y = caveAt.y + c.hy;
+  if (L.herd) { if (!L.leader) { L.leader = c; setCrown(c); } else { L.chain.push(c); c.ti = 0; } }
   tone(600, 900, 0.08, 'sine', 0.05);
 }
 function lostWalker(c, why) {
   if (c.wild) L.wildLost = true; else { L.splashes++; if (c.member) c.member.lost = 'neu'; }
   removeThing(c); if (!L.herd) L.toSpawn++;
+  if (L.herd) { const i = L.chain.indexOf(c); if (i >= 0) L.chain.splice(i, 1); if (c === L.leader) { L.leader = null; promoteLeader(); } }
   checkEnd();
   if (why === 'water') tone(260, 90, 0.35, 'sine', 0.14); else tone(300, 150, 0.3, 'triangle', 0.1);
 }
@@ -1893,8 +2032,126 @@ function collectHerdPoints() {
   for (let k = herdPts.length - 1; k >= 0; k--) if (L.tired[herdPts[k].src]) herdPts.splice(k, 1);
 }
 let herdDt = 0;
-function herdStep(c, dt) {
+// ---------- Gänsemarsch: der Anführer läuft voraus, die anderen folgen genau seiner Spur ----------
+function handPush(c) {
+  const p = c.root.position; let fx = 0, fz = 0, push = 0;
+  for (const q of herdPts) {
+    const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz) || 1e-4, R0 = q.big ? 0.07 : 0.055;
+    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; L.herding[q.src] = true; }
+  }
+  return { fx, fz, push };
+}
+function trailPush(x, z) {
+  const tr = L.trail, last = tr[tr.length - 1];
+  const d = Math.hypot(x - last.x, z - last.z);
+  if (d > 0.006) { tr.push({ x, z }); L.cum.push(L.cum[L.cum.length - 1] + d); }
+}
+// Index des Spurpunkts, der "back" Meter hinter dem Anführer liegt
+function trailLimit(back) {
+  const tr = L.trail, ld = L.leader ? L.leader.root.position : tr[tr.length - 1];
+  const total = L.cum[L.cum.length - 1] + Math.hypot(ld.x - tr[tr.length - 1].x, ld.z - tr[tr.length - 1].z);
+  const want = total - back;
+  let i = L.cum.length - 1; while (i > 0 && L.cum[i] > want) i--;
+  return i;
+}
+function nearestTrail(x, z) {
+  let bi = 0, bd = Infinity;
+  L.trail.forEach((t, i) => { const d = Math.hypot(t.x - x, t.z - z); if (d < bd) { bd = d; bi = i; } });
+  return bi;
+}
+function detach(c, why) {
+  const i = L.chain.indexOf(c); if (i >= 0) L.chain.splice(i, 1);
+  c.stray = true; c.ai.hd = c.ai.hdT = undefined;
+  if (why === 'push') { c.ai.scare = 0.6; }
+}
+function promoteLeader() {
+  if (L.leader && L.leader.state === 'walk' && creatures.includes(L.leader)) return;
+  const next = L.chain.shift() || creatures.find(o => o.state === 'walk' && !o.wild && o.stray) || creatures.find(o => o.state === 'walk' && o.wild);
+  L.leader = next || null;
+  if (next) { next.stray = false; next.ai.hd = undefined; setCrown(next); }
+}
+function setCrown(c) {
+  creatures.forEach(o => { if (o.crown) o.crown.visible = o === c; });
+  if (!c.crown) {
+    const cr = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0065, 0.005, 5, 1, true), new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xffb703, emissiveIntensity: .5, metalness: .5, roughness: .3, side: THREE.DoubleSide }));
+    cr.position.y = 0.0135; c.body.add(cr); c.crown = cr;
+  }
+  c.crown.visible = true;
+}
+// Wackeln an der Kante: 2 Sekunden Zeit zum Retten, dann fällt er
+function startWobble(c, dx, dz) {
+  c.wob = 2; c.wobX = dx; c.wobZ = dz; c.wobBeep = 0;
+  tone(1200, 900, 0.12, 'square', 0.05);
+}
+function wobbleStep(c, dt) {
+  const p = c.root.position;
+  c.wob -= dt; c.wobBeep -= dt;
+  if (c.wobBeep <= 0) { c.wobBeep = 0.4; tone(1100, 1000, 0.06, 'square', 0.04); }
+  c.bubble.visible = true; c.bubble.material = bubbleMat;
+  E1.setFromQuaternion(c.root.quaternion, 'YXZ');
+  c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(c.wobX, c.wobZ), Math.min(1, dt * 10)));
+  c.body.rotation.x = 0.35 + Math.sin(T * 26) * 0.25;
+  const { fx, fz, push } = handPush(c);
+  if (push > 0.25 && fx * c.wobX + fz * c.wobZ < 0) { // zurückgeschubst: gerettet!
+    c.wob = 0; c.body.rotation.x = 0;
+    p.x -= c.wobX * 0.014; p.z -= c.wobZ * 0.014;
+    c.ai.hd = c.ai.hdT = Math.atan2(-c.wobX, -c.wobZ); c.ai.dream = 0; c.ai.scare = 0; c.ai.panic = 0;
+    if (c !== L.leader) detach(c);
+    [700, 1000].forEach((f, k) => setTimeout(() => tone(f, f * 1.2, 0.1, 'triangle', 0.08), k * 70));
+    return;
+  }
+  if (c.wob <= 0) { // zu spät
+    c.body.rotation.x = 0; p.x += c.wobX * 0.02; p.z += c.wobZ * 0.02; c.resting = false;
+    if (c === L.leader) promoteLeader(); else detach(c);
+  }
+}
+function reachHome(c, nx, nz) {
+  if (Math.hypot(nx - homeAt.x, nz - homeAt.z) >= 0.026) return false;
+  c.state = 'home'; c.homeT = 0; L.saved++; tone(784, 1175, 0.18, 'triangle', 0.1);
+  if (homeFlag) homeFlag.userData.wave = 1;
+  if (c.wild) { L.saved--; L.wildHome = true; [880, 1175, 1568].forEach((f, k) => setTimeout(() => tone(f, f, 0.15, 'triangle', 0.1), k * 90)); }
+  if (c === L.leader) promoteLeader(); else detach(c);
+  checkEnd(); return true;
+}
+// Mitläufer: läuft Spurpunkt für Spurpunkt hinter dem Anführer her
+function followStep(c, dt) {
   const a = c.ai, p = c.root.position, bottom = p.y - c.hy, TY = TYPES[c.type] || TYPES.gruen;
+  const { push } = handPush(c);
+  if (push > 1.2) { detach(c, 'push'); tone(900, 1300, 0.06, 'square', 0.025); return; }
+  // Verträumt: verlässt die Reihe und läuft geradeaus
+  if (L.def.dream && !creatures.some(o => o.ai.dream > 0)) {
+    a.dreamT = (a.dreamT ?? rand(5, 12) / TY.dream) - dt;
+    if (a.dreamT <= 0) { detach(c); a.dream = 3; a.dreamT = rand(9, 16) / TY.dream; E1.setFromQuaternion(c.root.quaternion, 'YXZ'); a.hd = a.hdT = E1.y + rand(-1, 1); a.turnT = 99; a.scare = 0; return; }
+  }
+  const idx = L.chain.indexOf(c);
+  const lim = trailLimit((idx + 1) * 0.03);
+  if (c.ti === undefined) c.ti = 0;
+  while (c.ti < lim && Math.hypot(L.trail[c.ti].x - p.x, L.trail[c.ti].z - p.z) < 0.007) c.ti++;
+  const tg = L.trail[Math.min(c.ti, lim)];
+  let dx = tg.x - p.x, dz = tg.z - p.z; const d = Math.hypot(dx, dz);
+  if (d > 0.09) { detach(c); return; }
+  c.bubble.visible = false;
+  if (d < 0.003 || c.ti >= lim && d < 0.008) { c.body.position.y = 0; return; } // wartet auf den Vordermann
+  dx /= d; dz /= d;
+  const lag = lim - c.ti > 3;
+  const speed = (lag ? 0.045 : 0.03) * TY.speed;
+  const step = Math.min(d, speed * dt), nx = p.x + dx * step, nz = p.z + dz * step;
+  E1.setFromQuaternion(c.root.quaternion, 'YXZ');
+  c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(dx, dz), Math.min(1, dt * 10)));
+  if (blockedAt(c, nx, nz) && !blockedAt(c, p.x, p.z)) { a.blockT = (a.blockT || 0) + dt; if (a.blockT > 1.2) { a.blockT = 0; detach(c); } return; }
+  a.blockT = 0;
+  if (reachHome(c, nx, nz)) return;
+  const sup = support(c, nx, nz, bottom + 0.021);
+  if (sup < TOP - 0.004 && support(c, p.x, p.z, bottom + 0.021) >= TOP - 0.004) { startWobble(c, dx, dz); return; }
+  p.x = nx; p.z = nz;
+  if (sup >= bottom - 0.004) p.y = sup + c.hy; else c.resting = false;
+  c.body.position.y = Math.abs(Math.sin(a.phase * 16 * Math.sqrt(TY.speed))) * 0.004;
+}
+// Anführer und Ausreißer: eigener Kopf, Pfad, Hand und Lockstern
+function herdStep(c, dt) {
+  if (c.wob > 0) return wobbleStep(c, dt);
+  if (!c.stray && c !== L.leader) return followStep(c, dt);
+  const a = c.ai, p = c.root.position, bottom = p.y - c.hy, TY = TYPES[c.type] || TYPES.gruen, lead = c === L.leader;
   if (a.hd === undefined) {
     const w1 = pathW[1] || homeAt;
     a.hd = Math.atan2(w1.x - p.x, w1.z - p.z) + rand(-0.4, 0.4); a.hdT = a.hd; a.turnT = 0; a.scare = 0;
@@ -1915,8 +2172,7 @@ function herdStep(c, dt) {
   if (scared && a.scare <= 0) { tone(900, 1300, 0.06, 'square', 0.025); }
   if (scared) { a.scare = 0.7; a.dream = 0; } else a.scare -= dt;
   const calm = a.scare <= 0;
-  // Verträumt: läuft geradeaus und achtet nicht auf Kante und Wasser (nur Zäune halten ihn auf)
-  if (calm && a.dream <= 0 && !L.def.calm) { a.dreamT -= dt; if (a.dreamT <= 0) { a.dream = 2.6; a.dreamT = rand(8, 16) / TY.dream; a.hdT = a.hd; } }
+  // Verträumt (nur Ausreißer, ausgelöst in followStep): läuft geradeaus, achtet nicht auf Kante und Wasser
   if (a.dream > 0) a.dream -= dt;
   const dreaming = calm && a.dream > 0;
   // Lockstern: ruhige Wuschel in der Nähe kommen angelaufen (Dickköpfe nicht)
@@ -1941,7 +2197,7 @@ function herdStep(c, dt) {
   // Eigener Kopf: langsam wechselnde Laufrichtung
   a.turnT -= dt; if (a.turnT < 0 && !dreaming) { a.turnT = rand(0.7, 1.8); a.hdT = a.hd + rand(-1.3, 1.3); }
   a.hd = lerpAngle(a.hd, a.hdT, Math.min(1, dt * 1.5));
-  const wander = dreaming ? 3 : lured ? 0.3 : onPath ? 0.6 : 0.9;
+  const wander = (dreaming ? 3 : lured ? 0.3 : onPath ? 0.6 : 0.9) * (lead && !dreaming ? 0.7 : 1);
   fx += Math.sin(a.hd) * wander; fz += Math.cos(a.hd) * wander;
   // Abstand zu den anderen, leichter Herdentrieb
   let hx = 0, hz = 0, hn = 0;
@@ -1951,13 +2207,19 @@ function herdStep(c, dt) {
     if (d < 0.024) { fx += dx / d * 1.5; fz += dz / d * 1.5; }
     if (d < 0.12) { hx += o.root.position.x; hz += o.root.position.z; hn++; }
   }
-  if (hn && calm && !dreaming) { fx += (hx / hn - p.x) * 2; fz += (hz / hn - p.z) * 2; }
+  if (hn && calm && !dreaming && !lead) { fx += (hx / hn - p.x) * 2; fz += (hz / hn - p.z) * 2; }
+  // Ausreißer reiht sich wieder ein, sobald er die Herde berührt
+  if (c.stray && calm && !dreaming && L.leader && L.trail.length > 1) {
+    const near = [L.leader, ...L.chain].some(o => o !== c && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < 0.04);
+    if (near) { c.stray = false; L.chain.push(c); c.ti = nearestTrail(p.x, p.z); return; }
+  }
   let fl = Math.hypot(fx, fz) || 1; let dx = fx / fl, dz = fz / fl;
   // Ruhige Wuschel passen auf Kante und Wasser auf; erschrockene und verträumte nicht
   if (calm) {
     const ax = p.x + dx * 0.03, az = p.z + dz * 0.03;
     // Gefahr = tiefer als der Boden (Wasser, Kante); von der Planke runtersteigen ist erlaubt
-    const drop = !dreaming && support(c, ax, az, bottom + 0.021) < Math.min(bottom, TOP) - 0.004;
+    const sa = support(c, ax, az, bottom + 0.021);
+    const drop = !dreaming && (sa < Math.min(bottom, TOP) - 0.004 || sa < bottom - 0.025); // Wasser, Kante oder Klippe runter
     if (drop || blockedAt(c, ax, az)) {
       a.hd = a.hdT = Math.atan2(-dx, -dz) + rand(-0.9, 0.9); dx = Math.sin(a.hd); dz = Math.cos(a.hd); a.dream = 0;
     }
@@ -1974,15 +2236,13 @@ function herdStep(c, dt) {
   E1.setFromQuaternion(c.root.quaternion, 'YXZ');
   c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(dx, dz), Math.min(1, dt * 10)));
   if (blockedAt(c, nx, nz) && !blockedAt(c, p.x, p.z)) { a.hd = a.hdT = a.hd + Math.PI + rand(-0.6, 0.6); a.dream = 0; return; }
-  if (Math.hypot(nx - homeAt.x, nz - homeAt.z) < 0.026) {
-    c.state = 'home'; c.homeT = 0; L.saved++; tone(784, 1175, 0.18, 'triangle', 0.1);
-    if (homeFlag) homeFlag.userData.wave = 1;
-    if (c.wild) { L.saved--; L.wildHome = true; [880, 1175, 1568].forEach((f, k) => setTimeout(() => tone(f, f, 0.15, 'triangle', 0.1), k * 90)); }
-    checkEnd(); return;
-  }
+  if (reachHome(c, nx, nz)) return;
   const sup = support(c, nx, nz, bottom + 0.021);
+  // Vor Wasser oder Abgrund: erst wackeln (Zeit zum Retten), nicht sofort fallen
+  if (sup < TOP - 0.004 && support(c, p.x, p.z, bottom + 0.021) >= TOP - 0.004) { startWobble(c, dx, dz); return; }
   p.x = nx; p.z = nz;
-  if (sup >= bottom - 0.004) p.y = sup + c.hy; else c.resting = false; // Kante oder Wasser: runter!
+  if (sup >= bottom - 0.004) p.y = sup + c.hy; else c.resting = false; // Stufe runter
+  if (lead) trailPush(p.x, p.z);
   c.bubble.visible = !calm || dreaming;
   c.bubble.material = dreaming && calm ? dreamMat : bubbleMat;
   c.body.position.y = Math.abs(Math.sin(a.phase * (calm ? 16 : 30) * Math.sqrt(TY.speed))) * (calm ? 0.004 : 0.007);
@@ -2004,7 +2264,7 @@ function wildIdle(c, dt) {
   let join = herdPts.some(q => Math.hypot(q.x - p.x, q.z - p.z) < 0.07) || (beacon.active && Math.hypot(beacon.pos.x - p.x, beacon.pos.z - p.z) < 0.08);
   if (!join) join = creatures.some(o => o !== c && o.state === 'walk' && Math.hypot(o.root.position.x - p.x, o.root.position.z - p.z) < 0.06);
   if (join) {
-    c.state = 'walk'; c.root.remove(c.glow);
+    c.state = 'walk'; c.stray = true; c.root.remove(c.glow);
     [660, 880].forEach((f, k) => setTimeout(() => tone(f, f * 1.2, 0.1, 'triangle', 0.08), k * 80));
     showHint('wild');
   }
@@ -2013,9 +2273,9 @@ function updateWalkers(dt) {
   if (L.herd) { herdDt = dt; collectHerdPoints(); }
   if (!L.done) L.time += dt;
   L.spawnT -= dt;
-  if (L.toSpawn > 0 && L.spawnT <= 0) {
+  if (L.toSpawn > 0 && L.spawnT <= 0 && L.phase !== 'build') {
     const free = creatures.every(o => o.state === 'home' || Math.hypot(o.root.position.x - caveAt.x, o.root.position.z - caveAt.z) > 0.026);
-    if (free) { spawnWalker(); L.toSpawn--; L.spawnT = L.def.interval || 1.8; }
+    if (free) { spawnWalker(); L.toSpawn--; L.spawnT = L.herd ? 0.8 : (L.def.interval || 1.8); }
   }
   for (const c of [...creatures]) {
     const a = c.ai; a.phase += dt;
@@ -2336,7 +2596,7 @@ function updateFx(dt) {
     if (beacon.t <= 0) { beacon.active = false; beaconG.visible = false; }
   }
   // Weiter-Knopf leuchtet, wenn das Level geschafft ist
-  nextBtn.cap.material.emissiveIntensity = L && L.done && !L.failed && !menu ? 0.6 + 0.5 * Math.sin(T * 6) : 0.3;
+  nextBtn.cap.material.emissiveIntensity = L && ((L.done && !L.failed) || L.phase === 'build') && !menu ? 0.6 + 0.5 * Math.sin(T * 6) : 0.3;
   // Fahne am Haus flattert kurz, wenn ein Wuschel ankommt
   if (homeFlag && homeFlag.userData.wave > 0) { homeFlag.userData.wave -= dt; homeFlag.rotation.y = Math.sin(T * 20) * 0.5 * homeFlag.userData.wave; }
   // HUD dreht sich zur Kamera
