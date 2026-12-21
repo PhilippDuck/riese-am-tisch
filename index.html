@@ -48,7 +48,7 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
     <ul>
       <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
       <li><b>Ablauf:</b> Erst bauen, dann „Los!“ antippen. Der Anführer mit Krone läuft voraus, alle anderen folgen genau seiner Spur. Mindestens die Hälfte muss ins Haus, 3 Sterne gibt es, wenn alle heil ankommen.</li>
-      <li><b>Bauen:</b> Links neben der Insel liegt der Vorrat (Bretter, Zäune, Klötze, Stufen, Rampen). Antippen, dann liegt das Teil vorn bereit. Eine Rampe überwindet eine Hügelstufe und rastet an der Kante ein.</li>
+      <li><b>Bauen:</b> Links neben der Insel steht die Kiste mit dem Bauvorrat (Bretter, Zäune, Klötze, Stufen, Rampen). Mit Daumen und Zeigefinger hineingreifen und herausnehmen; zurückwerfen legt es wieder hinein. Eine Rampe überwindet eine Hügelstufe und rastet an der Kante ein.</li>
       <li><b>Hüten:</b> Hand auf den Tisch = Wand (kostet Kraft), Zeigen = Lockstern. Wackelt ein Wuschel mit „!“ an Kante oder Ufer, hast du 2 Sekunden, ihn zurückzuschubsen. Träumer mit „?“ verlassen die Reihe, Zäune halten sie auf.</li>
       <li><b>Deine Herde:</b> Du startest mit 3 grünen Wuscheln. Wer runterfällt, verirrt sich und kommt nach dem nächsten geschafften Level zurück. In jedem Level wartet ein wilder Wuschel mit Leuchtring: hol ihn ab und bring ihn heim, dann gehört er dir. Farben: Grün = normal, Gelb = Flitzer, Blau = Angsthase, Rot = Dickkopf.</li>
       <li><b>Regen</b> lässt Ranken-Brücken wachsen und treibt Mühlräder an (Zugbrücke). <b>Druckplatten</b> öffnen Tore, solange etwas Schweres darauf liegt. Die <b>Krähe</b> verscheuchst du mit der Hand.</li>
@@ -318,15 +318,23 @@ const buttons = [];
 // ---------- Bedienpulte: je eine geneigte Platte rechts und links neben der Insel ----------
 // Alle Knöpfe einer Platte liegen parallel auf ihr; gedrückt wird schräg nach vorn.
 const BTN_TILT = 0.95; // Neigung der Pulte, ca. 55° zum Spieler
+// Platte mit abgerundeten Ecken (Breite x, Tiefe z, Dicke y nach oben ab 0)
+function roundSlab(w, d, h, r) {
+  const s = new THREE.Shape(), x = w / 2, z = d / 2;
+  s.moveTo(-x + r, -z); s.lineTo(x - r, -z); s.quadraticCurveTo(x, -z, x, -z + r); s.lineTo(x, z - r); s.quadraticCurveTo(x, z, x - r, z);
+  s.lineTo(-x + r, z); s.quadraticCurveTo(-x, z, -x, z - r); s.lineTo(-x, -z + r); s.quadraticCurveTo(-x, -z, -x + r, -z);
+  const g = new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 2, curveSegments: 8 });
+  g.rotateX(Math.PI / 2); g.translate(0, h, 0); return g;
+}
 function makePanel(cx) {
   const p = new THREE.Group(); p.position.set(cx, 0, 0.03); frontG.add(p);
   const board = new THREE.Group(); board.position.y = TOP + 0.075; board.rotation.x = BTN_TILT; p.add(board);
-  const top = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.008, 0.19), mat(0x5a3f2b)); top.position.y = -0.004; board.add(top);
-  const rim = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.006, 0.198), mat(0x3e2b1e)); rim.position.y = -0.008; board.add(rim);
+  const top = new THREE.Mesh(roundSlab(0.16, 0.19, 0.008, 0.022), mat(0x5a3f2b)); top.position.y = -0.012; board.add(top);
+  const rim = new THREE.Mesh(roundSlab(0.17, 0.2, 0.006, 0.026), mat(0x3e2b1e)); rim.position.y = -0.017; board.add(rim);
   const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, TOP + 0.07, 0.04), mat(0x6b4f36)); leg.position.set(0, (TOP + 0.07) / 2, -0.02); p.add(leg);
   return board;
 }
-const panelR = makePanel(R + 0.105), panelL = makePanel(-R - 0.105);
+const panelR = makePanel(R + 0.105);
 function makeButton(x, color, text, onPress, hold = 0, z = 0, panel = panelR) {
   const g = new THREE.Group(); g.position.set(x, 0, z); panel.add(g);
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
@@ -716,11 +724,11 @@ const LEVELS = [
   { id: 'steine', name: 'Erste Herde', neu: 'Bauen, dann hüten', how: 'Erst bauen, dann „Los!“. Alle folgen dem Anführer mit der Krone',
     tip: 'Lenk den Anführer mit der Hand oder einem Lockstern, die anderen laufen ihm im Gänsemarsch nach.',
     path: [[-0.165, 0.05], [0.165, -0.05]], count: 6, lures: 1, wild: [0.03, 0.12, 'gruen'], calm: true },
-  { id: 'turm', name: 'Zaun bauen', neu: 'Zäune', how: 'Tipp links auf den Vorrat, dann liegt ein Zaun vorn bereit',
+  { id: 'turm', name: 'Zaun bauen', neu: 'Zäune', how: 'Greif mit zwei Fingern in die Kiste links und hol einen Zaun heraus',
     tip: 'Ein Träumer mit „?“ verlässt die Reihe. Zäune an der Kante halten ihn auf. Wackelt einer: schnell zurückschubsen!',
     path: [[-0.15, 0.08], [-0.09, 0.14], [0.02, 0.16], [0.12, 0.11]], kit: { fence: 4 }, dream: true,
     count: 6, lures: 1, wild: [0.05, -0.1, 'gelb'] },
-  { id: 'bruecke', name: 'Die Brücke', neu: 'Brücken bauen', how: 'Hol ein Brett aus dem Vorrat und leg es quer über den Fluss',
+  { id: 'bruecke', name: 'Die Brücke', neu: 'Brücken bauen', how: 'Nimm ein Brett aus der Kiste und leg es quer über den Fluss',
     tip: 'Wuschel können nicht schwimmen. Erst die Brücke, dann „Los!“.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: 0.03, z: 0, a: Math.PI / 2, w: 0.032, len: 0.36 }],
     kit: { plank: 1 }, count: 6, lures: 1, wild: [0.11, 0.1, 'gruen'] },
@@ -739,7 +747,7 @@ const LEVELS = [
     path: [[-0.16, 0.08], [0, -0.02], [0.16, 0.06]], gates: [{ seg: 2, t: 0.5, plate: [0.03, 0.13] }],
     boulders: [[-0.07, 0.11]], count: 6, lures: 1, wild: [0.1, -0.08, 'gruen'] },
   { id: 'schwer', name: 'Doppelt schwer', neu: 'Stapeln', how: 'Die Lämpchen an der Platte zeigen, wie viele Dinge draufmüssen',
-    tip: 'Diese Platte braucht zwei Klötze übereinander. Hol sie aus dem Vorrat.',
+    tip: 'Diese Platte braucht zwei Klötze übereinander. Sie liegen in der Kiste.',
     path: [[-0.17, 0.06], [0, -0.04], [0.17, 0.06]], gates: [{ seg: 2, t: 0.55, plate: [0, 0.11], need: 2 }],
     kit: { cube: 2 }, count: 6, lures: 1, wild: [-0.03, -0.14, 'gelb'] },
   { id: 'regen', name: 'Regenmacher', neu: 'Regen', how: 'Flache Hand über die Welt halten, Handfläche nach unten',
@@ -757,7 +765,7 @@ const LEVELS = [
     path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
     mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 7, lures: 2, wild: [-0.1, 0.09, 'gruen'] },
   { id: 'kraehe', name: 'Krähenalarm', neu: 'Krähe', how: 'Greif mit der Hand nach der Krähe, dann lässt sie los und fliegt weg',
-    tip: 'Eine Krähe klaut Planken und Wuschel. Ein Ersatzbrett liegt im Vorrat.',
+    tip: 'Eine Krähe klaut Planken und Wuschel. Ein Ersatzbrett liegt in der Kiste.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.06, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
     planks: [[-0.13, 0.075, 1.4], [0.005, -0.12, -0.9]], kit: { plank: 1 }, crow: 10, crowEvery: 14, count: 8, lures: 2, wild: [0.13, 0.08, 'gelb'] },
   { id: 'finale', name: 'Finale', tip: 'Rampe vom Hügel, Mühle, schwere Platte und die Krähe. Viel Glück, Riese!',
@@ -900,32 +908,87 @@ const restartBtn = btnAt(2, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
 const pauseBtn = btnAt(3, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); });
 const nextBtn = btnAt(4, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0);
 const resetBtn = btnAt(2, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
-// ---------- Bauvorrat: links neben der Insel, antippen = Teil liegt bereit ----------
+// ---------- Bauvorrat als Grabbelkiste links neben der Insel ----------
+// Die Teile liegen sichtbar in der Kiste. Mit Daumen und Zeigefinger hineingreifen = Teil herausnehmen.
+// Wirft man ein Teil zurück in die Kiste (oder fällt es vom Tisch), landet es wieder im Vorrat.
 const KIT = { plank: { name: 'Brett', col: 0xc8814a }, fence: { name: 'Zaun', col: 0x9c6b3c }, cube: { name: 'Klotz', col: 0x06d6a0 },
   step: { name: 'Stufe', col: 0xf4a261 }, ramp: { name: 'Rampe', col: 0xd9a066 } };
-const kitG = panelL.parent; // linkes Pult = Bauvorrat
-const kitBtns = {};
-Object.keys(KIT).forEach((k, n) => {
-  const b = btnAt(n, KIT[k].col, KIT[k].name, () => takeFromKit(k), 0, panelL);
-  // kleines Modell des Teils auf dem Knopf
-  const ico = k === 'plank' ? new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.003, 0.008), mat(KIT[k].col))
-    : k === 'fence' ? new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.008, 0.003), mat(0x5a3d22))
-    : k === 'cube' ? new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), mat(0xef476f))
-    : k === 'step' ? new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.005, 0.012), mat(0x8a5a2b))
-    : new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.01, 3), mat(0x8a5a2b));
-  ico.position.y = 0.009; b.cap.add(ico);
-  kitBtns[k] = b;
-});
-function refreshKit() {
-  const kit = L && L.kit;
-  kitG.visible = !!kit && !menu && Object.values(kit).some(v => v > 0 || v === 0);
-  let slot = 0; // vorhandene Teile lückenlos auf die Plätze verteilen
-  for (const k in kitBtns) {
-    const n = kit ? (kit[k] ?? -1) : -1, b = kitBtns[k];
-    b.g.visible = n >= 0 && !menu;
-    if (n >= 0) { const [cx, cz] = CELL[slot++]; b.g.position.set(cx, 0, cz); }
-    if (n >= 0) { b.lbl.userData.draw([`${KIT[k].name} ×${n}`]); b.cap.material.color.setHex(n > 0 ? KIT[k].col : 0x59616c); b.cap.material.emissive.setHex(n > 0 ? KIT[k].col : 0x000000); }
+const CRATE = { w: 0.17, d: 0.15, h: 0.05, floor: 0.006 };
+const crateG = new THREE.Group(); crateG.position.set(-R - 0.115, 0, 0.03); frontG.add(crateG);
+{
+  const wood = mat(0xb07a46), dark = mat(0x7a5230);
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(CRATE.w, CRATE.floor, CRATE.d), dark); floor.position.y = CRATE.floor / 2; crateG.add(floor);
+  for (const [w, d, x, z] of [[CRATE.w, 0.008, 0, CRATE.d / 2], [CRATE.w, 0.008, 0, -CRATE.d / 2], [0.008, CRATE.d, CRATE.w / 2, 0], [0.008, CRATE.d, -CRATE.w / 2, 0]]) {
+    // Wände aus zwei Latten mit Spalt, wie eine Obstkiste
+    for (const y of [0.014, 0.038]) { const b = new THREE.Mesh(new THREE.BoxGeometry(w, 0.018, d), wood); b.position.set(x, y, z); crateG.add(b); }
   }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.012, CRATE.h, 0.012), dark); post.position.set(sx * CRATE.w / 2, CRATE.h / 2, sz * CRATE.d / 2); crateG.add(post); }
+  const sign = textPlane(0.1, 0.022, 512); sign.userData.draw(['Bauvorrat']); sign.position.set(0, 0.03, CRATE.d / 2 + 0.006); crateG.add(sign);
+}
+const crateItems = new THREE.Group(); crateG.add(crateItems);
+// Aussehen eines Teils (dieselben Maße wie die echten Bauteile)
+function pieceMesh(k) {
+  const g = new THREE.Group(), m = mat(k === 'cube' ? blockCols[Math.floor(Math.random() * 6)] : KIT[k].col);
+  if (k === 'plank') g.add(new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.012, 0.026), m));
+  else if (k === 'cube') g.add(new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.03), m));
+  else if (k === 'step') g.add(new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.014, 0.032), m));
+  else if (k === 'fence') {
+    [-0.03, 0, 0.03].forEach(x => { const p = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.03, 0.007), m); p.position.x = x; g.add(p); });
+    [-0.006, 0.007].forEach(y => { const r = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.005, 0.004), m); r.position.y = y; g.add(r); });
+  } else {
+    const sh = new THREE.Shape([new THREE.Vector2(-0.036, 0), new THREE.Vector2(0.036, 0), new THREE.Vector2(0.036, 0.04)]);
+    const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.032, bevelEnabled: false }); geo.translate(0, -0.02, -0.016);
+    g.add(new THREE.Mesh(geo, m));
+  }
+  g.userData.mat = m; return g;
+}
+const KIT_H = { plank: 0.006, cube: 0.015, step: 0.007, fence: 0.015, ramp: 0.02 };
+// Teile in die Kiste legen: lange Teile quer in Reihen, kleine an den Seiten; wenn voll, eine Lage obendrauf
+function fillCrate() {
+  crateItems.clear();
+  const kit = L && L.kit; if (!kit) return;
+  const longs = [], smalls = [];
+  for (const k in kit) for (let n = 0; n < kit[k]; n++) (k === 'cube' || k === 'step' ? smalls : longs).push(k);
+  const rowsZ = [-0.05, -0.017, 0.017, 0.05], sideSlots = [[-0.068, -0.045], [0.068, -0.045], [-0.068, 0.0], [0.068, 0.0], [-0.068, 0.045], [0.068, 0.045]];
+  const put = (k, x, z, layer, yaw) => {
+    const g = pieceMesh(k); g.userData.kind = k;
+    g.position.set(x, CRATE.floor + KIT_H[k] + 0.001 + layer * 0.03, z);
+    g.rotation.set(rand(-0.08, 0.08), yaw, rand(-0.08, 0.08)); crateItems.add(g);
+  };
+  longs.forEach((k, i) => put(k, rand(-0.012, 0.012) - (k === 'ramp' ? 0.008 : 0), rowsZ[i % 4], Math.floor(i / 4), rand(-0.12, 0.12) + (k === 'ramp' && i % 2 ? Math.PI : 0)));
+  smalls.forEach((k, i) => { const [x, z] = sideSlots[i % 6]; put(k, x + rand(-0.005, 0.005), z + rand(-0.005, 0.005), Math.floor(i / 6), rand(-0.6, 0.6)); });
+}
+function refreshKit() {
+  crateG.visible = !!(L && L.kit) && !menu;
+  fillCrate();
+}
+// Nächstes Teil in der Kiste zu einem Punkt (Weltkoordinaten der Szene)
+function crateItemAt(p, maxD = 0.035) {
+  if (!crateG.visible) return null;
+  let best = null, bd = maxD;
+  crateItems.children.forEach(g => { g.getWorldPosition(V2); const d = V2.distanceTo(p); if (d < bd) { bd = d; best = g; } });
+  return best;
+}
+// Teil aus der Kiste nehmen: an seiner Stelle entsteht ein echtes Bauteil
+function takeCrateItem(g) {
+  const k = g.userData.kind; if (!L || !L.kit || !(L.kit[k] > 0)) return null;
+  g.getWorldPosition(V2); world.worldToLocal(V2);
+  g.getWorldQuaternion(Q1); E1.setFromQuaternion(Q2.copy(world.quaternion).invert().multiply(Q1), 'YXZ');
+  const t = makeBlock(k, g.userData.mat.color.getHex(), { x: V2.x, z: V2.z, yaw: E1.y, y: V2.y });
+  t.kit = k; L.kit[k]--;
+  crateItems.remove(g);
+  [660, 880].forEach((f, i) => setTimeout(() => tone(f, f, 0.08, 'triangle', 0.06), i * 60));
+  return t;
+}
+// Ist ein Punkt (Welt-lokal der Insel) über der Kiste?
+function inCrate(p) {
+  world.localToWorld(V2.copy(p)); crateG.worldToLocal(V2);
+  return Math.abs(V2.x) < CRATE.w / 2 && Math.abs(V2.z) < CRATE.d / 2 && V2.y < CRATE.h + 0.02;
+}
+function returnToKit(t) {
+  if (!L || !L.kit) return;
+  L.kit[t.kit] = (L.kit[t.kit] || 0) + 1; removeThing(t); fillCrate();
+  tone(500, 380, 0.08, 'triangle', 0.06);
 }
 function takeFromKit(k) {
   if (!L || !L.kit || !(L.kit[k] > 0)) { tone(220, 160, 0.15, 'square', 0.05); return; }
@@ -938,7 +1001,7 @@ function takeFromKit(k) {
     best = { x, z };
   }
   best = best || randomSpot(R * 0.7, 0.03, 0.03);
-  L.kit[k]--; refreshKit();
+  L.kit[k]--; fillCrate();
   const t = makeBlock(k, KIT[k].col === 0x06d6a0 ? blockCols[(L.kitUsed = (L.kitUsed || 0) + 1) % 6] : KIT[k].col, { x: best.x, z: best.z, yaw: (uiYaw || 0) + (k === 'ramp' ? 0 : Math.PI / 2), y: groundAt(best.x, best.z) + 0.06 });
   t.kit = k;
   [660, 880].forEach((f, i) => setTimeout(() => tone(f, f, 0.08, 'triangle', 0.06), i * 60));
@@ -1635,6 +1698,7 @@ function onPinchStart(inp) {
   if ((inp.kind === 'controller' || inp.kind === 'screen') && crowHit(inp.rayO, inp.rayD)) { scareCrow(); return; }
   let t = inp.forced; inp.forced = null;
   if (!t && (inp.kind === 'hand' || inp.kind === 'controller')) t = nearestThing(inp.pinchPoint);
+  if (!t && (inp.kind === 'hand' || inp.kind === 'controller')) { const g = crateItemAt(inp.pinchPoint); if (g) t = takeCrateItem(g); }
   if (!t && (inp.kind === 'controller' || inp.kind === 'screen')) {
     const h = raycastThing(inp.rayO, inp.rayD);
     if (h) { t = h.thing; inp.rayGrab = true; inp.rayGrabDist = h.distance; inp.pinchPoint.copy(h.point); }
@@ -1793,6 +1857,11 @@ function updateHover() {
       if (inp.hoverThing) hov.add(inp.hoverThing);
     }
   }
+  if (crateG.visible) crateItems.children.forEach(g => {
+    g.getWorldPosition(V2);
+    const near = xrInputs.some(inp => inp.active && !inp.held && (inp.kind === 'hand' || inp.kind === 'controller') && V2.distanceTo(inp.pinchPoint) < 0.035);
+    g.userData.mat.emissive.setHex(near ? 0x4a4a4a : 0x000000);
+  });
   for (const t of things) {
     const h = (hov.has(t) || t.held) ? 1 : 0;
     if (t.hl !== h) { t.hl = h; for (const m of t.mats) m.emissive.setHex(h ? 0x4a4a4a : 0x000000); }
@@ -1872,7 +1941,7 @@ function updateThings(dt) {
   for (const t of things) {
     if (t.held || t.carried) continue;
     const p = t.root.position;
-    if (t.onFloor && t.kit && L && L.kit) { L.kit[t.kit]++; removeThing(t); refreshKit(); continue; }
+    if (t.kit && L && L.kit && (t.onFloor || (!t.resting && inCrate(t.root.position)))) { returnToKit(t); continue; }
     if (t.onFloor) { t.respawnT -= dt; if (t.respawnT <= 0) dropIn(t); continue; }
     if (!t.resting) {
       const prevBottom = p.y - t.hy;
@@ -2721,6 +2790,11 @@ cv.addEventListener('pointerdown', e => {
   const hb = raycaster.intersectObjects(shownCaps(), false)[0];
   if (hb) { pressButton(hb.object.userData.button); return; }
   if (crowHit(ray.origin.clone(), ray.direction.clone())) { scareCrow(); return; }
+  if (crateG.visible) {
+    const ch = raycaster.intersectObjects(crateItems.children, true)[0];
+    if (ch) { let g = ch.object; while (g.parent !== crateItems) g = g.parent; const t = takeCrateItem(g);
+      if (t) { controls.enabled = false; mouse.forced = t; mouse.pinchPoint.copy(ch.point); mouse.pinchQuat.identity(); mouse.dragY = ch.point.y + 0.04 * world.scale.x; mouse.pinching = true; try { cv.setPointerCapture(e.pointerId); } catch (er) {} return; } }
+  }
   const h = raycastThing(ray.origin.clone(), ray.direction.clone());
   if (h) {
     controls.enabled = false;
