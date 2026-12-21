@@ -56,7 +56,7 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
       <li><b>Zeigen und kurz halten</b> auf die Wiese: Lockstern, ruhige Wuschel laufen hin (auf der Spielwiese: Ziel)</li>
       <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
       <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
-      <li><b>Knöpfe vorne</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Menü, Neustart, Weiter, Debug. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
+      <li><b>Knöpfe rechts neben der Insel</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Neu platzieren, Menü, Neustart, Pause, Weiter. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
       <li><b>Debug</b> zeigt über jeder Hand die erkannte Geste, den Kneif-Abstand und die Fingerkrümmung</li>
       <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
       <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Lockstern, Maustaste halten und ziehen = Hand-Wand, Taste R halten = Regen</li>
@@ -290,13 +290,13 @@ function textPlane(w, h, px = 1024) {
 
 // ---------- Knöpfe ----------
 const buttons = [];
-function makeButton(x, color, text, onPress, hold = 0) {
-  const z = R + 0.03;
+function makeButton(x, color, text, onPress, hold = 0, z = R + 0.03) {
   const g = new THREE.Group(); g.position.set(x, 0, z); frontG.add(g);
   const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, TOP, 10), mat(0x6b4f36)); ped.position.y = TOP / 2;
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
   cap.position.y = TOP + 0.005;
-  const lbl = textPlane(0.06, 0.016, 512); lbl.userData.draw([text]); lbl.position.set(0, TOP + 0.03, 0); lbl.rotation.x = -0.35;
+  // Schild rechts neben dem Knopf, flach zum Spieler geneigt: verdeckt keinen anderen Knopf
+  const lbl = textPlane(0.06, 0.016, 512); lbl.userData.draw([text]); lbl.position.set(0.05, TOP + 0.012, 0); lbl.rotation.x = -0.95;
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   ring.position.y = TOP + 0.011; ring.visible = false;
   g.add(ped, cap, lbl, ring);
@@ -304,46 +304,7 @@ function makeButton(x, color, text, onPress, hold = 0) {
   cap.userData.button = b; buttons.push(b); return b;
 }
 // Sichtbar = der Knopf und alle Eltern sind sichtbar (Menü- und Spielknöpfe werden ein- und ausgeblendet)
-// ---------- Armband: Knöpfe auf der Innenseite des linken Unterarms ----------
-// Sichtbar, wenn die linke Handfläche zu dir zeigt. Ohne linke Hand (Controller, PC) stehen sie vorn am Tisch.
-const wristG = new THREE.Group(); wristG.visible = false; scene.add(wristG);
-let wristMode = false, wristSeen = false, paused = false;
-const WRIST_LAYOUT = () => [ // [Knopf, quer, längs (Richtung Ellbogen)]
-  [nextBtn, -0.018, 0], [restartBtn, 0.018, 0], [menuBtn, -0.018, 0.036], [placeBtn, 0.018, 0.036], [debugBtn, -0.018, 0.072], [resetBtn, 0.018, 0.072]];
-function setWristMode(on) {
-  if (on === wristMode) return; wristMode = on;
-  for (const [b, x, z] of WRIST_LAYOUT()) {
-    const ped = b.g.children[0];
-    if (on) {
-      wristG.add(b.g); b.g.position.set(x, -TOP, z); b.g.scale.setScalar(0.8); ped.visible = false;
-      b.lbl.position.set(0, TOP + 0.011, 0.021); b.lbl.rotation.x = -Math.PI / 2; b.lbl.scale.setScalar(0.62);
-    } else {
-      frontG.add(b.g); b.g.position.set(b.x0, 0, R + 0.03); b.g.scale.setScalar(1); ped.visible = true;
-      b.lbl.position.set(0, TOP + 0.03, 0); b.lbl.rotation.x = -0.35; b.lbl.scale.setScalar(1);
-    }
-  }
-  if (!on) wristG.visible = false;
-}
-const WJ = new THREE.Matrix4(), WX = new THREE.Vector3(), WY = new THREE.Vector3(), WZ = new THREE.Vector3(), WP = new THREE.Vector3(), WH = new THREE.Vector3();
-function updateWrist() {
-  const left = xrInputs.find(i => i.active && i.kind === 'hand' && i.source?.handedness === 'left');
-  setWristMode(!!(renderer.xr.isPresenting && left));
-  if (!wristMode) return;
-  const j = left.hand.joints['wrist'], k = left.hand.joints['middle-finger-phalanx-proximal'];
-  if (!j || !j.visible || !k || !k.visible) { wristG.visible = false; return; }
-  j.updateMatrixWorld(); WJ.copy(j.matrixWorld);
-  WJ.extractBasis(WX, WY, WZ); WP.setFromMatrixPosition(WJ);
-  // Richtung Ellbogen = vom Knöchel zum Handgelenk weiter; Handflächen-Seite = -Y des Gelenks
-  const along = WP.clone().sub(k.getWorldPosition(WX)).normalize();
-  const up = WY.clone().negate(); up.addScaledVector(along, -up.dot(along)).normalize();
-  const across = new THREE.Vector3().crossVectors(up, along).normalize();
-  renderer.xr.getCamera().getWorldPosition(WH); WH.sub(WP).normalize();
-  const facing = up.dot(WH);
-  if (facing > 0.45) wristG.visible = true; else if (facing < 0.2) wristG.visible = false;
-  wristG.position.copy(WP).addScaledVector(along, 0.045).addScaledVector(up, 0.028); // erste Reihe kurz hinter dem Handgelenk
-  wristG.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, up, along));
-  if (wristG.visible && !wristSeen) { wristSeen = true; tone(700, 1050, 0.12, 'triangle', 0.06); }
-}
+let paused = false, userPause = false;
 function shown(b) { for (let o = b.cap; o; o = o.parent) if (!o.visible) return false; return true; }
 const shownCaps = () => buttons.filter(shown).map(b => b.cap);
 
@@ -865,12 +826,14 @@ function checkWin() {
 
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
-const placeBtn = makeButton(-0.12, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
-const menuBtn = makeButton(-0.06, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'));
-const restartBtn = makeButton(0, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
-const nextBtn = makeButton(0.06, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && ((L.done && !L.failed) || L.sandbox)) ? 0 : 1.0);
-const debugBtn = makeButton(0.12, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
-const resetBtn = makeButton(0, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
+// Knöpfe stehen rechts neben der Insel (nicht zwischen dir und dem Spielfeld), von hinten nach vorn
+const SX = R + 0.045, SZ = k => -0.1 + k * 0.05;
+const placeBtn = makeButton(SX, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6, SZ(0));
+const menuBtn = makeButton(SX, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'), 0, SZ(1));
+const restartBtn = makeButton(SX, 0xff8fab, 'Neustart', () => loadLevel(levelIdx), 0, SZ(2));
+const pauseBtn = makeButton(SX, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); }, 0, SZ(3));
+const nextBtn = makeButton(SX, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && ((L.done && !L.failed) || L.sandbox)) ? 0 : 1.0, SZ(4));
+const resetBtn = makeButton(SX, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3, SZ(2));
 
 // ---------- Hinweis-Tafel, HUD, Konfetti ----------
 // ---------- Neu-Karte: stellt die neue Idee eines Levels mit Symbol vor ----------
@@ -1023,7 +986,7 @@ function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Auf den Tisch stellen', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Ohne Tisch: einfach kneifen, dann schwebt sie vor dir']); hintT = Infinity; return; }
   // Im Menü gibt es kein Level: dann den Menü-Hinweis zeigen (sonst Absturz beim Start in AR/VR)
   if (menu || !L) { if (kind === 'level' || kind === 'help' || kind === 'won' || kind === 'fail' || kind === 'wild') kind = 'menu'; }
-  if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Knöpfe: linke Handfläche zu dir drehen, dann am Unterarm antippen']); hintT = 9; return; }
+  if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Die Knöpfe stehen rechts neben der Insel']); hintT = 9; return; }
   if (kind === 'locked') { hint.userData.draw(['Noch verschlossen', menuMsg]); hintT = 4; return; }
   const d = L.def;
   if (kind === 'fail') { hint.userData.draw(['Nicht geschafft', `Nur ${L.saved} von ${L.team} zu Hause, nötig waren ${L.need}`, 'Die Verirrten kommen nach dem nächsten geschafften Level zurück', '„Neustart“ antippen']); hintT = 10; return; }
@@ -1060,7 +1023,7 @@ function updateHud() {
       `${kraft}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}${w}`];
   }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
-  if (paused) lines = ['⏸ Pause', 'Linke Hand wegdrehen = weiterspielen'];
+  if (paused) lines = ['⏸ Pause', '„Weiterspielen“ antippen'];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
 }
@@ -1178,7 +1141,8 @@ function buildLevelTiles() {
 
 function refreshMenu() {
   worldsG.visible = menu === 'worlds'; levelsG.visible = menu === 'levels';
-  restartBtn.g.visible = nextBtn.g.visible = !menu;
+  restartBtn.g.visible = nextBtn.g.visible = pauseBtn.g.visible = !menu;
+  userPause = false; pauseBtn.lbl.userData.draw(['Pause']);
   menuBtn.g.visible = menu !== 'worlds';
   resetBtn.g.visible = menu === 'worlds';
   menuBtn.lbl.userData.draw([menu === 'levels' ? 'Welten' : 'Menü']);
@@ -1670,7 +1634,6 @@ function updateButtons(dt) {
       if (!inp.active) continue;
       if (inp.pinching && inp.btn === b) { touching = true; who = inp; b.armed = true; continue; }
       if (!inp.hasPoke || inp.pinching || inp.held) continue;
-      if (b.g.parent === wristG && inp.source?.handedness === 'left') continue; // nicht mit der eigenen Hand
       V2.copy(inp.poke); b.g.worldToLocal(V2);
       const dx = V2.x, dz = V2.z, r2 = dx * dx + dz * dz;
       if (r2 > (br + 0.015) ** 2 || V2.y < TOP - 0.03 || V2.y > TOP + 0.12) continue;
@@ -1722,7 +1685,7 @@ function updateInteractions(dt) {
   updateTwoHand(dt);
   for (const inp of xrInputs) updatePointing(inp, dt);
   updateRainInput(dt);
-  updateWrist(); updateButtons(dt);
+  updateButtons(dt);
   updateHover();
 }
 
@@ -2152,7 +2115,7 @@ function requestInputHitTest(inp) {
 }
 function enterPlacing() {
   for (const inp of allInputs) release(inp);
-  two.active = false; mode = 'placing'; placedOnce = false; wristG.visible = false;
+  two.active = false; mode = 'placing'; placedOnce = false;
   Object.assign(place, { have: false, stable: 0, jump: 0, t: 0 });
   try { worldAnchor?.delete?.(); } catch (e) {} worldAnchor = null;
   showHint('placing');
@@ -2527,7 +2490,7 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && mode === 'wait' && autoPlace > 0 && --autoPlace === 0 && !placeInFront()) autoPlace = 2;
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  paused = wristMode && wristG.visible && !menu && L && !L.done;
+  paused = userPause && !menu && !!L && !L.done;
   if (mode === 'placed' && !menu && !paused) { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
   updateConfetti(dt); updateHud();
   updateFx(dt);
