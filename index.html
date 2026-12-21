@@ -398,7 +398,7 @@ bStar.position.y = 0.15;
 beaconG.add(bRing, bBeam, bStar);
 function setBeacon(p) {
   if (menu) return;
-  const stop = L && !L.sandbox;
+  const stop = L && !L.sandbox && !L.def.herd;
   bRing.material.color.setHex(stop ? 0xe63946 : 0xffd166); bStar.material.color.setHex(stop ? 0xe63946 : 0xffd166);
   bStar.material.emissive.setHex(stop ? 0xb00020 : 0xffb703); bBeam.material.color.setHex(stop ? 0xff8a8a : 0xffe8a3);
   beacon.active = true; beacon.t = stop ? 6 : 9; beacon.pos.copy(p); beaconG.position.copy(p); beaconG.visible = true;
@@ -692,6 +692,13 @@ const LEVELS = [
     rivers: [{ x: -0.1, z: -0.02, a: -0.6435, w: 0.036, len: 0.14 }],
     mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1], need: 2 }],
     boulders: [[0.11, 0.02]], towers: [[0.135, 0.06, 2]], crow: 15, crowEvery: 14, count: 8, interval: 1.6, par: 100 },
+  { id: 'hirte1', probe: true, herd: true, name: 'Hirtenhand', neu: 'Hirtenhand', how: 'Hand flach auf den Tisch = Wand. Zeigen = Lockstern',
+    tip: 'Die Wuschel laufen frei herum. Lenk sie ins Haus, aber nicht zu grob: Erschrockene rennen über die Kante.',
+    path: [[-0.15, 0.07], [0.15, -0.07]], count: 6, interval: 1.6, par: 45 },
+  { id: 'hirte2', probe: true, herd: true, name: 'Herde am Fluss', neu: 'Hirtenhand', how: 'Treib die Herde über die Planke. Mit der zweiten kannst du die Brücke breiter machen',
+    tip: 'Ein Fluss mitten auf der Wiese. Nur über die Planke kommen sie trocken rüber.',
+    path: [[-0.15, 0.06], [0.15, -0.06]], rivers: [{ x: 0.015, z: 0, a: Math.PI / 2, w: 0.038, len: 0.38 }],
+    planks: [[0.015, -0.02, 0], [-0.1, -0.11, 0.4]], count: 8, interval: 1.4, par: 65 },
   { id: 'wiese', name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
 ];
 let L = null, levelIdx = 0;
@@ -732,12 +739,12 @@ function loadLevel(i) {
     for (let n = 0; n < 6; n++) makeCreature(creatureCols[n]);
   } else {
     (def.rivers || []).forEach(r => buildRiver({ ...r }));
-    buildPath(); buildCaveAndHome();
+    if (!def.herd) buildPath(); buildCaveAndHome();
     (def.gates || []).forEach(buildGate); (def.vines || []).forEach(buildVine); (def.mills || []).forEach(buildMill);
     // Bäume nicht auf Planken, Felsen oder Türme setzen: kurz als Hindernis vormerken
     const nObs = obstacles.length;
     [...(def.planks || []), ...(def.boulders || []), ...(def.towers || [])].forEach(([x, z]) => obstacles.push({ x, z, r: 0.045 }));
-    buildDecor(7, 0.045);
+    buildDecor(def.herd ? 4 : 7, 0.045);
     obstacles.length = nObs;
     (def.planks || []).forEach(([x, z, yaw]) => makeBlock('plank', 0xc8814a, { x, z, yaw, y: TOP + 0.01 }));
     (def.towers || []).forEach(([x, z, n]) => { for (let k = 0; k < n; k++) makeBlock('cube', blockCols[k % 6], { x, z, yaw: 0, y: TOP + 0.016 + k * 0.032 }); });
@@ -748,7 +755,7 @@ function loadLevel(i) {
 }
 function nextLevel() {
   const n = levelIdx + 1;
-  if (L.sandbox || n >= LEVELS.length || LEVELS[n].sandbox || !levelOpen(n)) openMenu('levels');
+  if (L.sandbox || n >= LEVELS.length || LEVELS[n].sandbox || (L.def.probe !== !!LEVELS[n].probe) || !(LEVELS[n].probe || levelOpen(n))) openMenu('levels');
   else loadLevel(n);
 }
 function checkWin() {
@@ -817,6 +824,16 @@ const ICONS = {
     for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; c.beginPath(); c.moveTo(10, 22); c.lineTo(10 + Math.cos(a) * 40, 22 + Math.sin(a) * 40); c.stroke(); }
     c.fillStyle = '#5a3d22'; c.beginPath(); c.arc(10, 22, 8, 0, Math.PI * 2); c.fill();
   },
+  hirte1(c) { // flache Hand, Wuschel weichen aus
+    c.fillStyle = '#ffd7b5'; c.beginPath(); c.roundRect ? c.roundRect(-30, -10, 46, 40, 12) : c.rect(-30, -10, 46, 40); c.fill();
+    [[-28, -46], [-16, -52], [-4, -50], [8, -44]].forEach(([x, y]) => { c.beginPath(); c.roundRect ? c.roundRect(x, y, 10, 44, 5) : c.rect(x, y, 10, 44); c.fill(); });
+    c.beginPath(); c.roundRect ? c.roundRect(14, 0, 28, 11, 5) : c.rect(14, 0, 28, 11); c.fill();
+    [['#4cc9f0', 40, -34], ['#ff8fab', 50, 18], ['#ffd166', 30, 48]].forEach(([col, x, y]) => {
+      c.fillStyle = col; c.beginPath(); c.arc(x, y, 11, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(x + 4, y - 3, 3.5, 0, Math.PI * 2); c.fill();
+    });
+    ic_arrow(c, 30, -22, 52, -44); ic_arrow(c, 38, 20, 62, 30);
+  },
   kraehe(c) { // Krähe und Hand
     c.fillStyle = '#1f2329';
     c.beginPath(); c.ellipse(0, 6, 30, 18, -0.15, 0, Math.PI * 2); c.fill();
@@ -865,14 +882,14 @@ function drawIntroCard(mesh, d, num) {
   // Symbol
   const S = ch - 70, ix = 35 + S / 2, iy = ch / 2;
   c.fillStyle = '#2b3a4a'; c.beginPath(); c.arc(ix, iy, S / 2, 0, Math.PI * 2); c.fill();
-  c.save(); c.translate(ix, iy); c.scale(S / 150, S / 150); (ICONS[d.id] || ICONS.steine)(c); c.restore();
+  c.save(); c.translate(ix, iy); c.scale(S / 150, S / 150); (ICONS[d.id] || (d.herd && ICONS.hirte1) || ICONS.steine)(c); c.restore();
   // Text
   const x0 = 35 + S + 40, w = cw - x0 - 40;
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
   c.font = '800 30px system-ui, sans-serif'; const badge = 'NEU'; const bw = c.measureText(badge).width + 28;
   c.fillStyle = '#ffd166'; c.beginPath(); c.roundRect ? c.roundRect(x0, 34, bw, 42, 21) : c.rect(x0, 34, bw, 42); c.fill();
   c.fillStyle = '#1a1a1a'; c.fillText(badge, x0 + 14, 66);
-  c.fillStyle = '#9fb0c2'; c.font = '600 28px system-ui, sans-serif'; c.fillText(`Level ${num} · ${d.name}`, x0 + bw + 18, 66);
+  c.fillStyle = '#9fb0c2'; c.font = '600 28px system-ui, sans-serif'; c.fillText(`${typeof num === 'number' ? 'Level ' + num : num} · ${d.name}`, x0 + bw + 18, 66);
   c.fillStyle = '#ffd166'; c.font = '800 54px system-ui, sans-serif'; c.fillText(d.neu, x0, 138);
   c.fillStyle = '#eef2f6'; c.font = '600 31px system-ui, sans-serif';
   let y = 186; for (const l of wrapText(c, d.how, w).slice(0, 2)) { c.fillText(l, x0, y); y += 38; }
@@ -893,7 +910,7 @@ function showHint(kind) {
   const d = L.def;
   if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, L.stars < 3 ? `Für 3 Sterne: unter ${fmtTime(L.def.par)} und keiner verloren` : 'Alle drei Sterne!', '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
   if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
-  else if (d.neu) drawIntroCard(hint, d, levelIdx + 1);
+  else if (d.neu) drawIntroCard(hint, d, d.probe ? 'Probe' : levelIdx + 1);
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
   hintT = d.neu ? 18 : 14;
 }
@@ -904,15 +921,15 @@ function updateHud() {
   if (menu === 'worlds') lines = ['Wähle eine Welt', `Sterne gesamt ★ ${worldStars(WORLDS[0])}/${worldMax(WORLDS[0])}`];
   else if (menu === 'levels') lines = [`Welt: ${curWorld.name}`, `★ ${worldStars(curWorld)}/${worldMax(curWorld)}  ·  Wähle ein Level`];
   else if (L.sandbox) lines = ['Spielwiese', '„Weiter“ oder „Menü“ = zur Levelauswahl'];
-  else if (L.done) lines = [`Level ${levelIdx + 1} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
-  else lines = [`Level ${levelIdx + 1}/${LEVELS.length - 1} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
+  else if (L.done) lines = [`${L.def.probe ? 'Probe' : 'Level ' + (levelIdx + 1)} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
+  else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
 }
 // ---------- Spielmenü: Welten und Level ----------
 // Jede Welt hat ihre Level (Indizes in LEVELS). Verschlossene Welten kommen später.
 const WORLDS = [
-  { name: 'Gemäßigt', col: 0x6fbf5a, levels: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], sandbox: 12 },
+  { name: 'Gemäßigt', col: 0x6fbf5a, levels: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], sandbox: 14, extra: [12, 13] },
   { name: 'Wüste', col: 0xe9c46a, locked: true },
   { name: 'Eiswelt', col: 0xcfe8f7, locked: true },
   { name: 'Vulkan', col: 0xc8553d, locked: true }
@@ -992,13 +1009,13 @@ const levelsG = new THREE.Group(); menuG.add(levelsG);
 const levelTiles = [];
 function buildLevelTiles() {
   while (levelTiles.length) { const b = levelTiles.pop(); buttons.splice(buttons.indexOf(b), 1); b.g.removeFromParent(); }
-  const ids = [...curWorld.levels, ...(curWorld.sandbox != null ? [curWorld.sandbox] : [])];
+  const ids = [...curWorld.levels, ...(curWorld.sandbox != null ? [curWorld.sandbox] : []), ...(curWorld.extra || [])];
   const cols = 4, dx = 0.09, rows = Math.ceil(ids.length / cols), dz = rows > 3 ? 0.082 : 0.1;
   let pulsed = false;
   ids.forEach((i, n) => {
     const row = Math.floor(n / cols), inRow = Math.min(cols, ids.length - row * cols), col = n % cols;
     const x = (col - (inRow - 1) / 2) * dx, z = (row - (rows - 1) / 2) * dz - 0.012;
-    const def = LEVELS[i], open = def.sandbox || levelOpen(i);
+    const def = LEVELS[i], open = def.sandbox || def.probe || levelOpen(i);
     const b = makeTile(levelsG, x, z, 0.024, def.sandbox ? 0x6fbf5a : open ? 0xe7d7b8 : 0x59616c, () => {
       if (!open) return lockedPress(b, `Schaff zuerst Level ${n}: „${LEVELS[i - 1].name}“.`);
       loadLevel(i);
@@ -1007,15 +1024,15 @@ function buildLevelTiles() {
     else if (!open) { const lk = makeLock(0.9); lk.position.y = 0.005; b.cap.add(lk); b.lbl.userData.draw([def.name, 'gesperrt']); }
     else {
       const st = starsOf(i);
-      b.lbl.userData.draw([def.name, st ? starStr(st) : 'neu']);
-      const num = numberPlane(n + 1); num.position.set(0, 0.0055, -0.004); b.cap.add(num);
+      b.lbl.userData.draw([def.name, def.probe ? (st ? 'Probe ' + starStr(st) : 'Probe · neu') : st ? starStr(st) : 'neu']);
+      const num = numberPlane(def.probe ? 'P' : n + 1); num.position.set(0, 0.0055, -0.004); b.cap.add(num);
       // Drei Sterne als kleine Edelsteine auf der Kachel: gold = verdient, grau = fehlt noch
       for (let k = 0; k < 3; k++) {
         const on = k < st;
         const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.004), new THREE.MeshStandardMaterial({ color: on ? 0xffd166 : 0x9aa0a6, emissive: on ? 0xffb703 : 0x000000, emissiveIntensity: on ? .6 : 0, roughness: .3, metalness: .2 }));
         gem.position.set((k - 1) * 0.011, 0.008, 0.014); gem.rotation.y = 0.6; b.cap.add(gem);
       }
-      if (!st && !pulsed) { b.pulse = true; pulsed = true; } // das nächste offene Level leuchtet
+      if (!st && !pulsed && !def.probe) { b.pulse = true; pulsed = true; } // das nächste offene Level leuchtet
     }
     levelTiles.push(b);
   });
@@ -1739,7 +1756,88 @@ function lostWalker(c, why) {
   L.splashes++; removeThing(c); L.toSpawn++;
   if (why === 'water') tone(260, 90, 0.35, 'sine', 0.14); else tone(300, 150, 0.3, 'triangle', 0.1);
 }
+// ---------- Hirtenhand (Probe): Wuschel laufen frei, die echte Hand lenkt sie ----------
+// Hand tief über dem Boden = Wand, die Wuschel weichen aus (zu nah: sie erschrecken und rennen kopflos).
+// Zeigen = Lockpunkt (gelber Stern), ruhige Wuschel laufen neugierig hin. Ins Haus = gerettet.
+const herdPts = []; // Handpunkte in Welt-Koordinaten der Insel, nur die tiefen
+let mouseDown = false;
+function collectHerdPoints() {
+  herdPts.length = 0;
+  const add = v => { world.worldToLocal(V1.copy(v)); if (V1.y < TOP + 0.045 && V1.y > TOP - 0.03) herdPts.push({ x: V1.x, z: V1.z }); };
+  for (const inp of xrInputs) {
+    if (!inp.active) continue;
+    if (inp.kind === 'hand') { for (const n in inp.hand.joints) { const j = inp.hand.joints[n]; if (j.visible) add(j.getWorldPosition(V2)); } }
+    else if (inp.kind === 'controller') add(inp.pinchPoint);
+  }
+  if (!renderer.xr.isPresenting && mouseDown && mouseLocal) herdPts.push({ x: mouseLocal.x, z: mouseLocal.z, big: true });
+}
+function herdStep(c, dt) {
+  const a = c.ai, p = c.root.position, bottom = p.y - c.hy;
+  if (a.hd === undefined) { a.hd = Math.atan2(-caveAt.x, -caveAt.z) + rand(-0.5, 0.5); a.hdT = a.hd; a.turnT = 0; a.scare = 0; }
+  let fx = 0, fz = 0, scared = false;
+  // Hand: wegschieben, bei großer Nähe erschrecken
+  for (const q of herdPts) {
+    const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz) || 1e-4, R0 = q.big ? 0.07 : 0.055;
+    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; if (d < R0 * 0.6) scared = true; }
+  }
+  if (scared && a.scare <= 0) { tone(900, 1300, 0.06, 'square', 0.025); }
+  if (scared) a.scare = 0.7; else a.scare -= dt;
+  const calm = a.scare <= 0;
+  // Lockpunkt (Zeigen): ruhige Wuschel in der Nähe kommen neugierig angelaufen
+  let lured = false;
+  if (beacon.active && calm) {
+    const dx = beacon.pos.x - p.x, dz = beacon.pos.z - p.z, d = Math.hypot(dx, dz);
+    if (d < 0.2 && d > 0.02) { fx += dx / d * 1.6; fz += dz / d * 1.6; lured = true; }
+  }
+  // Das Haus sehen sie erst, wenn sie fast davor stehen
+  { const dx = homeAt.x - p.x, dz = homeAt.z - p.z, d = Math.hypot(dx, dz); if (d < 0.07) { fx += dx / d * 3; fz += dz / d * 3; } }
+  // Eigener Kopf: langsam wechselnde Laufrichtung
+  a.turnT -= dt; if (a.turnT < 0) { a.turnT = rand(0.7, 1.8); a.hdT = a.hd + rand(-1.3, 1.3); }
+  a.hd = lerpAngle(a.hd, a.hdT, Math.min(1, dt * 1.5));
+  const wander = lured ? 0.3 : 0.9;
+  fx += Math.sin(a.hd) * wander; fz += Math.cos(a.hd) * wander;
+  // Abstand zu den anderen, leichter Herdentrieb
+  let hx = 0, hz = 0, hn = 0;
+  for (const o of creatures) {
+    if (o === c || o.state !== 'walk' || o.carried) continue;
+    const dx = p.x - o.root.position.x, dz = p.z - o.root.position.z, d = Math.hypot(dx, dz) || 1e-4;
+    if (d < 0.024) { fx += dx / d * 1.5; fz += dz / d * 1.5; }
+    if (d < 0.12) { hx += o.root.position.x; hz += o.root.position.z; hn++; }
+  }
+  if (hn && calm) { fx += (hx / hn - p.x) * 3; fz += (hz / hn - p.z) * 3; }
+  let fl = Math.hypot(fx, fz) || 1; let dx = fx / fl, dz = fz / fl;
+  // Ruhige Wuschel passen auf Kante und Wasser auf, erschrockene nicht
+  if (calm) {
+    const ax = p.x + dx * 0.03, az = p.z + dz * 0.03;
+    // Gefahr = tiefer als der Boden (Wasser, Kante); von der Planke runtersteigen ist erlaubt
+    if (support(c, ax, az, bottom + 0.021) < Math.min(bottom, TOP) - 0.004 || blockedAt(c, ax, az)) {
+      a.hd = a.hdT = Math.atan2(-dx, -dz) + rand(-0.9, 0.9); dx = Math.sin(a.hd); dz = Math.cos(a.hd);
+    }
+  }
+  const rainHere = rain.vis > 0.5 && Math.hypot(p.x - rain.x, p.z - rain.z) < 0.075;
+  if (rainHere) c.wet = Math.min(1, c.wet + dt * 3);
+  const speed = (calm ? (lured ? 0.045 : 0.028) : 0.085) * (rainHere ? 1.5 : 1);
+  let nx = p.x + dx * speed * dt, nz = p.z + dz * speed * dt;
+  // Die Hand ist fest: in sie hinein kann man nicht laufen
+  for (const q of herdPts) {
+    const ex = nx - q.x, ez = nz - q.z, d = Math.hypot(ex, ez) || 1e-4, r = q.big ? 0.02 : 0.013;
+    if (d < r) { nx = q.x + ex / d * r; nz = q.z + ez / d * r; }
+  }
+  E1.setFromQuaternion(c.root.quaternion, 'YXZ');
+  c.root.quaternion.setFromAxisAngle(UP, lerpAngle(E1.y, Math.atan2(dx, dz), Math.min(1, dt * 10)));
+  if (blockedAt(c, nx, nz) && !blockedAt(c, p.x, p.z)) { a.hd = a.hdT = a.hd + Math.PI + rand(-0.6, 0.6); return; }
+  if (Math.hypot(nx - homeAt.x, nz - homeAt.z) < 0.026) {
+    c.state = 'home'; c.homeT = 0; L.saved++; tone(784, 1175, 0.18, 'triangle', 0.1);
+    if (homeFlag) homeFlag.userData.wave = 1; checkWin(); return;
+  }
+  const sup = support(c, nx, nz, bottom + 0.021);
+  p.x = nx; p.z = nz;
+  if (sup >= bottom - 0.004) p.y = sup + c.hy; else c.resting = false; // Kante oder Wasser: runter!
+  c.bubble.visible = !calm;
+  c.body.position.y = Math.abs(Math.sin(a.phase * (calm ? 16 : 30))) * (calm ? 0.004 : 0.007);
+}
 function updateWalkers(dt) {
+  if (L.def.herd) collectHerdPoints();
   if (!L.done) L.time += dt;
   L.spawnT -= dt;
   if (L.toSpawn > 0 && L.spawnT <= 0) {
@@ -1768,6 +1866,7 @@ function updateWalkers(dt) {
     if (!c.resting) continue;
     const p = c.root.position, bottom = p.y - c.hy;
     if (bottom < TOP - 0.004 && inRiver(p.x, p.z)) { c.state = 'swim'; c.swimT = 0; tone(500, 200, 0.2, 'sine', 0.1); continue; }
+    if (L.def.herd) { herdStep(c, dt); continue; }
 
     // Ziel: nächster Wegpunkt (mit kleinem Seitenversatz), oder zurück auf den Weg
     let tx, tz;
@@ -2165,7 +2264,7 @@ cv.addEventListener('pointerdown', e => {
     return;
   }
   const p = rayToPlatform(ray.origin, ray.direction);
-  if (p) clickCand = { x: e.clientX, y: e.clientY, p };
+  if (p) { clickCand = { x: e.clientX, y: e.clientY, p }; mouseDown = true; }
 });
 cv.addEventListener('pointermove', e => {
   if (renderer.xr.isPresenting) return;
@@ -2178,6 +2277,7 @@ cv.addEventListener('pointermove', e => {
   mouseLocal = p ? p.clone() : null;
 });
 const endMouse = e => {
+  mouseDown = false;
   if (mouse.pinching) { mouse.pinching = false; controls.enabled = true; }
   else if (clickCand && e && Math.hypot(e.clientX - clickCand.x, e.clientY - clickCand.y) < 6) setBeacon(clickCand.p);
   clickCand = null;
