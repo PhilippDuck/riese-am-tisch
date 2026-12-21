@@ -398,6 +398,10 @@ bStar.position.y = 0.15;
 beaconG.add(bRing, bBeam, bStar);
 function setBeacon(p) {
   if (menu) return;
+  if (L && L.def.herd) {
+    if (L.lures <= 0) { tone(240, 160, 0.2, 'square', 0.06); menuMsg = 'Keine Locksterne mehr in diesem Level.'; hint.userData.draw(['Kein Lockstern mehr', menuMsg]); hintT = 3; return; }
+    L.lures--;
+  }
   const stop = L && !L.sandbox && !L.def.herd;
   bRing.material.color.setHex(stop ? 0xe63946 : 0xffd166); bStar.material.color.setHex(stop ? 0xe63946 : 0xffd166);
   bStar.material.emissive.setHex(stop ? 0xb00020 : 0xffb703); bBeam.material.color.setHex(stop ? 0xff8a8a : 0xffe8a3);
@@ -692,13 +696,13 @@ const LEVELS = [
     rivers: [{ x: -0.1, z: -0.02, a: -0.6435, w: 0.036, len: 0.14 }],
     mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1], need: 2 }],
     boulders: [[0.11, 0.02]], towers: [[0.135, 0.06, 2]], crow: 15, crowEvery: 14, count: 8, interval: 1.6, par: 100 },
-  { id: 'hirte1', probe: true, herd: true, name: 'Hirtenhand', neu: 'Hirtenhand', how: 'Hand flach auf den Tisch = Wand. Zeigen = Lockstern',
-    tip: 'Die Wuschel laufen frei herum. Lenk sie ins Haus, aber nicht zu grob: Erschrockene rennen über die Kante.',
-    path: [[-0.15, 0.07], [0.15, -0.07]], count: 6, interval: 1.6, par: 45 },
-  { id: 'hirte2', probe: true, herd: true, name: 'Herde am Fluss', neu: 'Hirtenhand', how: 'Treib die Herde über die Planke. Mit der zweiten kannst du die Brücke breiter machen',
+  { id: 'hirte1', probe: true, herd: true, name: 'Hirtenhand', neu: 'Hirtenhand', how: 'Hand auf den Tisch = Wand, kostet Kraft. Zeigen = 1 Lockstern',
+    tip: 'Lenk die Wuschel ins Haus. Nicht zu grob und nicht einklemmen, sonst rennen sie in Panik über die Kante.',
+    path: [[-0.15, 0.07], [0.15, -0.07]], count: 6, interval: 1.6, par: 75 },
+  { id: 'hirte2', probe: true, herd: true, name: 'Herde am Fluss', neu: 'Hirtenhand', how: 'Treib sie über die Planke. 2 Locksterne, teil dir die Kraft ein', lures: 2,
     tip: 'Ein Fluss mitten auf der Wiese. Nur über die Planke kommen sie trocken rüber.',
     path: [[-0.15, 0.06], [0.15, -0.06]], rivers: [{ x: 0.015, z: 0, a: Math.PI / 2, w: 0.038, len: 0.38 }],
-    planks: [[0.015, -0.02, 0], [-0.1, -0.11, 0.4]], count: 8, interval: 1.4, par: 65 },
+    planks: [[0.015, -0.02, 0], [-0.1, -0.11, 0.4]], count: 8, interval: 1.4, par: 110 },
   { id: 'wiese', name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
 ];
 let L = null, levelIdx = 0;
@@ -728,7 +732,7 @@ function loadLevel(i) {
   clearLevel(); menu = null; refreshMenu();
   crow.timer = def.crow || 0;
   pathW = def.path ? def.path.map(([x, z]) => ({ x, z })) : [];
-  L = { def, sandbox: !!def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: def.count || 0, spawned: 0, spawnT: 1.2, done: false, stars: 0 };
+  L = { def, sandbox: !!def.sandbox, time: 0, saved: 0, splashes: 0, toSpawn: def.count || 0, spawned: 0, spawnT: 1.2, done: false, stars: 0, lures: def.lures ?? 1, power: 1, tired: false };
   if (L.sandbox) {
     const pond = new THREE.Mesh(new THREE.CircleGeometry(0.045, 14).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4cc9f0, roughness: .15, metalness: .1 }));
     pond.position.set(0.07, TOP + 0.0008, -0.06); levelG.add(pond);
@@ -922,6 +926,11 @@ function updateHud() {
   else if (menu === 'levels') lines = [`Welt: ${curWorld.name}`, `★ ${worldStars(curWorld)}/${worldMax(curWorld)}  ·  Wähle ein Level`];
   else if (L.sandbox) lines = ['Spielwiese', '„Weiter“ oder „Menü“ = zur Levelauswahl'];
   else if (L.done) lines = [`${L.def.probe ? 'Probe' : 'Level ' + (levelIdx + 1)} geschafft! ${starStr(L.stars)}`, `${fmtTime(L.time)}  ·  „Weiter“ antippen`];
+  else if (L.def.herd) {
+    const n = Math.round(L.power * 8), bar = '▮'.repeat(n) + '▯'.repeat(8 - n);
+    lines = [`Probe · ${L.def.name}  ·  Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`,
+      `${L.tired ? 'Hände müde!' : 'Kraft'} ${bar}   ·   Lockstern ${'★'.repeat(L.lures)}${'☆'.repeat(Math.max(0, (L.def.lures ?? 1) - L.lures))}`];
+  }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
@@ -1770,16 +1779,28 @@ function collectHerdPoints() {
     else if (inp.kind === 'controller') add(inp.pinchPoint);
   }
   if (!renderer.xr.isPresenting && mouseDown && mouseLocal) herdPts.push({ x: mouseLocal.x, z: mouseLocal.z, big: true });
+  // Riesenkraft: Hände auf dem Tisch kosten Kraft. Leer = die Hände wirken nicht, bis wieder 40 % da sind.
+  const dt = herdDt;
+  if (herdPts.length && !L.tired) { L.power -= dt / (L.def.power || 7); if (L.power <= 0) { L.power = 0; L.tired = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
+  else { L.power = Math.min(1, L.power + dt / 5); if (L.tired && L.power >= 0.4) { L.tired = false; tone(500, 750, 0.15, 'triangle', 0.06); } }
+  if (L.tired) herdPts.length = 0;
 }
+let herdDt = 0;
 function herdStep(c, dt) {
   const a = c.ai, p = c.root.position, bottom = p.y - c.hy;
   if (a.hd === undefined) { a.hd = Math.atan2(-caveAt.x, -caveAt.z) + rand(-0.5, 0.5); a.hdT = a.hd; a.turnT = 0; a.scare = 0; }
-  let fx = 0, fz = 0, scared = false;
+  let fx = 0, fz = 0, scared = false, push = 0;
   // Hand: wegschieben, bei großer Nähe erschrecken
   for (const q of herdPts) {
     const dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz) || 1e-4, R0 = q.big ? 0.07 : 0.055;
-    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; if (d < R0 * 0.6) scared = true; }
+    if (d < R0) { const w = (R0 - d) / R0; fx += dx / d * w * 5; fz += dz / d * w * 5; push += w * 5; if (d < R0 * 0.6) scared = true; }
   }
+  // Eingeklemmt zwischen zwei Händen? Dann Panik: kopflos in irgendeine Richtung
+  a.panic = Math.max(0, (a.panic || 0) - dt);
+  if (push > 1.2 && Math.hypot(fx, fz) < push * 0.4 && a.panic <= 0) {
+    a.panic = 1.1; a.hd = a.hdT = rand(0, Math.PI * 2); tone(1000, 1400, 0.08, 'square', 0.03);
+  }
+  if (a.panic > 0) { fx = Math.sin(a.hd) * 3; fz = Math.cos(a.hd) * 3; scared = true; }
   if (scared && a.scare <= 0) { tone(900, 1300, 0.06, 'square', 0.025); }
   if (scared) a.scare = 0.7; else a.scare -= dt;
   const calm = a.scare <= 0;
@@ -1837,7 +1858,7 @@ function herdStep(c, dt) {
   c.body.position.y = Math.abs(Math.sin(a.phase * (calm ? 16 : 30))) * (calm ? 0.004 : 0.007);
 }
 function updateWalkers(dt) {
-  if (L.def.herd) collectHerdPoints();
+  if (L.def.herd) { herdDt = dt; collectHerdPoints(); }
   if (!L.done) L.time += dt;
   L.spawnT -= dt;
   if (L.toSpawn > 0 && L.spawnT <= 0) {
