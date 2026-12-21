@@ -300,10 +300,48 @@ function makeButton(x, color, text, onPress, hold = 0) {
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   ring.position.y = TOP + 0.011; ring.visible = false;
   g.add(ped, cap, lbl, ring);
-  const b = { cap, ring, x, z, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0 };
+  const b = { cap, ring, x, z, x0: x, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0 };
   cap.userData.button = b; buttons.push(b); return b;
 }
 // Sichtbar = der Knopf und alle Eltern sind sichtbar (Menü- und Spielknöpfe werden ein- und ausgeblendet)
+// ---------- Armband: Knöpfe auf der Innenseite des linken Unterarms ----------
+// Sichtbar, wenn die linke Handfläche zu dir zeigt. Ohne linke Hand (Controller, PC) stehen sie vorn am Tisch.
+const wristG = new THREE.Group(); wristG.visible = false; scene.add(wristG);
+let wristMode = false, wristSeen = false;
+const WRIST_LAYOUT = () => [ // [Knopf, quer, längs (Richtung Ellbogen)]
+  [nextBtn, -0.018, 0], [restartBtn, 0.018, 0], [menuBtn, -0.018, 0.036], [placeBtn, 0.018, 0.036], [debugBtn, -0.018, 0.072], [resetBtn, 0.018, 0.072]];
+function setWristMode(on) {
+  if (on === wristMode) return; wristMode = on;
+  for (const [b, x, z] of WRIST_LAYOUT()) {
+    const ped = b.g.children[0];
+    if (on) {
+      wristG.add(b.g); b.g.position.set(x, -TOP, z); b.g.scale.setScalar(0.8); ped.visible = false;
+      b.lbl.position.set(0, TOP + 0.011, 0.021); b.lbl.rotation.x = -Math.PI / 2; b.lbl.scale.setScalar(0.62);
+    } else {
+      frontG.add(b.g); b.g.position.set(b.x0, 0, R + 0.03); b.g.scale.setScalar(1); ped.visible = true;
+      b.lbl.position.set(0, TOP + 0.03, 0); b.lbl.rotation.x = -0.35; b.lbl.scale.setScalar(1);
+    }
+  }
+  if (!on) wristG.visible = false;
+}
+const WJ = new THREE.Matrix4(), WX = new THREE.Vector3(), WY = new THREE.Vector3(), WZ = new THREE.Vector3(), WP = new THREE.Vector3(), WH = new THREE.Vector3();
+function updateWrist() {
+  const left = xrInputs.find(i => i.active && i.kind === 'hand' && i.source?.handedness === 'left');
+  setWristMode(!!(renderer.xr.isPresenting && left));
+  if (!wristMode) return;
+  const j = left.hand.joints['wrist'];
+  if (!j || !j.visible) { wristG.visible = false; return; }
+  j.updateMatrixWorld(); WJ.copy(j.matrixWorld);
+  WJ.extractBasis(WX, WY, WZ); WP.setFromMatrixPosition(WJ);
+  // Handflächen-Seite = -Y des Gelenks, Richtung Ellbogen = +Z
+  const up = WY.clone().negate().normalize(), along = WZ.normalize(), across = new THREE.Vector3().crossVectors(up, along).normalize();
+  renderer.xr.getCamera().getWorldPosition(WH); WH.sub(WP).normalize();
+  const facing = up.dot(WH);
+  if (facing > 0.45) wristG.visible = true; else if (facing < 0.2) wristG.visible = false;
+  wristG.position.copy(WP).addScaledVector(along, 0.06).addScaledVector(up, 0.03);
+  wristG.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, up, along));
+  if (wristG.visible && !wristSeen) { wristSeen = true; tone(700, 1050, 0.12, 'triangle', 0.06); }
+}
 function shown(b) { for (let o = b.cap; o; o = o.parent) if (!o.visible) return false; return true; }
 const shownCaps = () => buttons.filter(shown).map(b => b.cap);
 
@@ -792,7 +830,7 @@ function loadLevel(i) {
 }
 function nextLevel() {
   const n = levelIdx + 1;
-  if (L.sandbox || n >= LEVELS.length || LEVELS[n].sandbox || (L.def.probe !== !!LEVELS[n].probe) || !(LEVELS[n].probe || levelOpen(n))) openMenu('levels');
+  if (L.sandbox || n >= LEVELS.length || LEVELS[n].sandbox || !levelOpen(n)) openMenu('levels');
   else loadLevel(n);
 }
 function checkEnd() {
@@ -825,11 +863,11 @@ function checkWin() {
 
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
-makeButton(-0.12, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
+const placeBtn = makeButton(-0.12, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
 const menuBtn = makeButton(-0.06, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'));
 const restartBtn = makeButton(0, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
 const nextBtn = makeButton(0.06, 0x4ade80, 'Weiter', () => nextLevel(), () => (L && ((L.done && !L.failed) || L.sandbox)) ? 0 : 1.0);
-makeButton(0.12, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
+const debugBtn = makeButton(0.12, 0x94a3b8, 'Debug', () => { debugOn = !debugOn; });
 const resetBtn = makeButton(0, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
 
 // ---------- Hinweis-Tafel, HUD, Konfetti ----------
@@ -983,7 +1021,7 @@ function showHint(kind) {
   if (kind === 'placing') { hint.userData.draw(['Auf den Tisch stellen', 'Schau auf eine Tischfläche oder zeig mit der Hand darauf', 'Kneifen (Daumen + Zeigefinger) = hier abstellen', 'Ohne Tisch: einfach kneifen, dann schwebt sie vor dir']); hintT = Infinity; return; }
   // Im Menü gibt es kein Level: dann den Menü-Hinweis zeigen (sonst Absturz beim Start in AR/VR)
   if (menu || !L) { if (kind === 'level' || kind === 'help' || kind === 'won' || kind === 'fail' || kind === 'wild') kind = 'menu'; }
-  if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Neue Level schaltest du frei, indem du das vorige schaffst']); hintT = 9; return; }
+  if (kind === 'menu') { hint.userData.draw(['Spielmenü', 'Tipp von oben auf eine Welt oder ein Level', 'oder kneif direkt daran', 'Knöpfe: linke Handfläche zu dir drehen, dann am Unterarm antippen']); hintT = 9; return; }
   if (kind === 'locked') { hint.userData.draw(['Noch verschlossen', menuMsg]); hintT = 4; return; }
   const d = L.def;
   if (kind === 'fail') { hint.userData.draw(['Nicht geschafft', `Nur ${L.saved} von ${L.team} zu Hause, nötig waren ${L.need}`, 'Die Verirrten kommen nach dem nächsten geschafften Level zurück', '„Neustart“ antippen']); hintT = 10; return; }
@@ -1233,6 +1271,7 @@ function makeInput(i) {
   };
 }
 // ---------- Geister-Hände (wie bei der Quest): leuchtender Umriss, immer über der Welt sichtbar ----------
+const HC_YEL = new THREE.Color(0xfacc15), HC_ORA = new THREE.Color(0xf97316), HC_RED = new THREE.Color(0xef4444);
 function ghostMaterial() {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, depthWrite: false, depthTest: false });
   const rim = { value: new THREE.Color(0xffffff) }, fill = { value: 0.1 };
@@ -1620,13 +1659,15 @@ function updateButtons(dt) {
     if (!shown(b)) { b.pressed = false; b.armed = false; b.holdT = 0; b.ring.visible = false; continue; }
     const br = b.r || 0.015;
     b.cap.getWorldPosition(V3); world.worldToLocal(V3); b.x = V3.x; b.z = V3.z;
+    b.g.updateMatrixWorld();
     let touching = false, inColumn = false, high = false, who = null;
     for (const inp of xrInputs) {
       if (!inp.active) continue;
       if (inp.pinching && inp.btn === b) { touching = true; who = inp; b.armed = true; continue; }
       if (!inp.hasPoke || inp.pinching || inp.held) continue;
-      V2.copy(inp.poke); world.worldToLocal(V2);
-      const dx = V2.x - b.x, dz = V2.z - b.z, r2 = dx * dx + dz * dz;
+      if (b.g.parent === wristG && inp.source?.handedness === 'left') continue; // nicht mit der eigenen Hand
+      V2.copy(inp.poke); b.g.worldToLocal(V2);
+      const dx = V2.x, dz = V2.z, r2 = dx * dx + dz * dz;
       if (r2 > (br + 0.015) ** 2 || V2.y < TOP - 0.03 || V2.y > TOP + 0.12) continue;
       inColumn = true;
       if (V2.y > TOP + 0.03) high = true;
@@ -1676,7 +1717,7 @@ function updateInteractions(dt) {
   updateTwoHand(dt);
   for (const inp of xrInputs) updatePointing(inp, dt);
   updateRainInput(dt);
-  updateButtons(dt);
+  updateWrist(); updateButtons(dt);
   updateHover();
 }
 
@@ -1872,8 +1913,9 @@ function collectHerdPoints() {
   // Riesenkraft: Hände auf dem Tisch kosten Kraft. Leer = die Hände wirken nicht, bis wieder 40 % da sind.
   const dt = herdDt;
   if (herdPts.length && !L.tired) { L.power -= dt / (L.def.power || 7); if (L.power <= 0) { L.power = 0; L.tired = true; tone(300, 140, 0.35, 'sawtooth', 0.07); } }
-  else { L.power = Math.min(1, L.power + dt / 5); if (L.tired && L.power >= 0.4) { L.tired = false; tone(500, 750, 0.15, 'triangle', 0.06); } }
+  else { L.power = Math.min(1, L.power + dt / 5); if (L.tired && L.power >= 0.4) { L.tired = false; L.readyFlash = 1; tone(500, 750, 0.15, 'triangle', 0.06); } }
   if (L.tired) herdPts.length = 0;
+  L.readyFlash = Math.max(0, (L.readyFlash || 0) - dt * 2);
 }
 let herdDt = 0;
 function herdStep(c, dt) {
@@ -2098,7 +2140,7 @@ function requestInputHitTest(inp) {
 }
 function enterPlacing() {
   for (const inp of allInputs) release(inp);
-  two.active = false; mode = 'placing'; placedOnce = false;
+  two.active = false; mode = 'placing'; placedOnce = false; wristG.visible = false;
   Object.assign(place, { have: false, stable: 0, jump: 0, t: 0 });
   try { worldAnchor?.delete?.(); } catch (e) {} worldAnchor = null;
   showHint('placing');
@@ -2253,8 +2295,21 @@ function updateFx(dt) {
     if (useSkel) updateSkeleton(inp);
     if (showHand && inp.meshReady && inp.lost === 0) updateHandSize(inp, dt);
     if (showHand) {
-      inp.ghostMat.userData.rim.value.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : inp.pointing ? 0x67e8f9 : 0xffffff);
+      const rim = inp.ghostMat.userData.rim.value;
+      rim.setHex(inp.pinching ? 0x4ade80 : inp.hoverThing ? 0xfacc15 : inp.pointing ? 0x67e8f9 : 0xffffff);
       inp.ghostMat.userData.fill.value = inp.pinching ? 0.16 : 0.08;
+      if (L && L.herd && !menu && !L.done && !inp.pinching && !inp.hoverThing) {
+        if (L.tired) { // müde: rot blinkend, deutlich gefüllt
+          const on = Math.sin(T * 14) > 0;
+          rim.setHex(on ? 0xff2a2a : 0x7a1010); inp.ghostMat.userData.fill.value = on ? 0.3 : 0.12;
+        } else {
+          const pw = L.power; // 1 = grün, 0.5 = gelb, 0.25 = orange, darunter rot
+          if (pw > 0.5) rim.setHex(0x4ade80).lerp(HC_YEL, (1 - pw) * 2 * 0.6);
+          else if (pw > 0.25) rim.setHex(0xfacc15).lerp(HC_ORA, (0.5 - pw) / 0.25);
+          else rim.setHex(0xf97316).lerp(HC_RED, (0.25 - pw) / 0.25);
+          inp.ghostMat.userData.fill.value = 0.08 + (1 - pw) * 0.1 + (L.readyFlash > 0 ? L.readyFlash * 0.4 : 0);
+        }
+      }
     }
   }
   // Debug-Anzeige über jeder Hand: erkannte Geste, Kneif-Abstand, Fingerkrümmung
