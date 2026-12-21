@@ -315,23 +315,30 @@ function textPlane(w, h, px = 1024) {
 
 // ---------- Knöpfe ----------
 const buttons = [];
-const BTN_TILT = 0.95; // ca. 55° zum Spieler gekippt
-function makeButton(x, color, text, onPress, hold = 0, z = R + 0.03) {
-  const g = new THREE.Group(); g.position.set(x, 0, z); frontG.add(g);
-  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.023, TOP, 10), mat(0x6b4f36)); ped.position.y = TOP / 2;
+// ---------- Bedienpulte: je eine geneigte Platte rechts und links neben der Insel ----------
+// Alle Knöpfe einer Platte liegen parallel auf ihr; gedrückt wird schräg nach vorn.
+const BTN_TILT = 0.95; // Neigung der Pulte, ca. 55° zum Spieler
+function makePanel(cx) {
+  const p = new THREE.Group(); p.position.set(cx, 0, 0.03); frontG.add(p);
+  const board = new THREE.Group(); board.position.y = TOP + 0.075; board.rotation.x = BTN_TILT; p.add(board);
+  const top = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.008, 0.19), mat(0x5a3f2b)); top.position.y = -0.004; board.add(top);
+  const rim = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.006, 0.198), mat(0x3e2b1e)); rim.position.y = -0.008; board.add(rim);
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, TOP + 0.07, 0.04), mat(0x6b4f36)); leg.position.set(0, (TOP + 0.07) / 2, -0.02); p.add(leg);
+  return board;
+}
+const panelR = makePanel(R + 0.105), panelL = makePanel(-R - 0.105);
+function makeButton(x, color, text, onPress, hold = 0, z = 0, panel = panelR) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); panel.add(g);
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.01, 20), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: .3, roughness: .4 }));
   cap.position.y = TOP + 0.005;
-  // Schild neben dem Knopf, liegt auf dem schrägen Pult
-  const lbl = textPlane(0.06, 0.016, 512); lbl.userData.draw([text]); lbl.position.set(0.05, TOP + 0.0015, 0); lbl.rotation.x = -Math.PI / 2;
+  // Schild unter dem Knopf, liegt flach auf dem Pult
+  const lbl = textPlane(0.064, 0.015, 512); lbl.userData.draw([text]); lbl.position.set(0, TOP + 0.0012, 0.027); lbl.rotation.x = -Math.PI / 2;
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.02, 24, 1, 0, 0.001).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffff }));
   ring.position.y = TOP + 0.011; ring.visible = false;
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.004, 0.036), mat(0x4a3526)); plate.position.set(0.027, TOP - 0.001, 0);
-  // Pult: Knopf und Schild sind schräg zum Spieler geneigt, gedrückt wird schräg nach vorn statt senkrecht von oben
-  const tilt = new THREE.Group(); tilt.position.y = TOP; tilt.rotation.x = BTN_TILT;
-  const frame = new THREE.Group(); frame.position.y = -TOP; tilt.add(frame);
-  frame.add(cap, lbl, ring, plate);
-  g.add(ped, tilt);
-  const b = { cap, ring, x, z, x0: x, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0, frame, plate };
+  // frame: Koordinaten wie früher am Tisch (Knopf auf Höhe TOP), damit die Druckerkennung gleich bleibt
+  const frame = new THREE.Group(); frame.position.y = -TOP; g.add(frame);
+  frame.add(cap, lbl, ring);
+  const b = { cap, ring, x, z, x0: x, onPress, hold, holdT: 0, armed: false, pressed: false, cool: 0, push: 0, g, lbl, shake: 0, frame };
   cap.userData.button = b; buttons.push(b); return b;
 }
 // Sichtbar = der Knopf und alle Eltern sind sichtbar (Menü- und Spielknöpfe werden ein- und ausgeblendet)
@@ -885,21 +892,21 @@ function checkWin() {
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
 // Knöpfe stehen rechts neben der Insel (nicht zwischen dir und dem Spielfeld), von hinten nach vorn
-const SX = R + 0.045, SZ = k => -0.1 + k * 0.05;
-const placeBtn = makeButton(SX, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6, SZ(0));
-const menuBtn = makeButton(SX, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'), 0, SZ(1));
-const restartBtn = makeButton(SX, 0xff8fab, 'Neustart', () => loadLevel(levelIdx), 0, SZ(2));
-const pauseBtn = makeButton(SX, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); }, 0, SZ(3));
-const nextBtn = makeButton(SX, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0, SZ(4));
-const resetBtn = makeButton(SX, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3, SZ(2));
+const CELL = [[-0.037, -0.06], [0.037, -0.06], [-0.037, 0], [0.037, 0], [0, 0.06]]; // Plätze auf einem Pult
+const btnAt = (k, color, text, fn, hold = 0, panel = panelR) => makeButton(CELL[k][0], color, text, fn, hold, CELL[k][1], panel);
+const placeBtn = btnAt(0, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
+const menuBtn = btnAt(1, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'));
+const restartBtn = btnAt(2, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
+const pauseBtn = btnAt(3, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); });
+const nextBtn = btnAt(4, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0);
+const resetBtn = btnAt(2, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
 // ---------- Bauvorrat: links neben der Insel, antippen = Teil liegt bereit ----------
 const KIT = { plank: { name: 'Brett', col: 0xc8814a }, fence: { name: 'Zaun', col: 0x9c6b3c }, cube: { name: 'Klotz', col: 0x06d6a0 },
   step: { name: 'Stufe', col: 0xf4a261 }, ramp: { name: 'Rampe', col: 0xd9a066 } };
-const kitG = new THREE.Group(); frontG.add(kitG);
+const kitG = panelL.parent; // linkes Pult = Bauvorrat
 const kitBtns = {};
 Object.keys(KIT).forEach((k, n) => {
-  const b = makeButton(-SX - 0.05, KIT[k].col, KIT[k].name, () => takeFromKit(k), 0, SZ(n));
-  kitG.add(b.g); b.lbl.position.x = -0.05; b.plate.position.x = -0.027; // Schild links, damit es nicht über die Insel ragt
+  const b = btnAt(n, KIT[k].col, KIT[k].name, () => takeFromKit(k), 0, panelL);
   // kleines Modell des Teils auf dem Knopf
   const ico = k === 'plank' ? new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.003, 0.008), mat(KIT[k].col))
     : k === 'fence' ? new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.008, 0.003), mat(0x5a3d22))
@@ -912,9 +919,11 @@ Object.keys(KIT).forEach((k, n) => {
 function refreshKit() {
   const kit = L && L.kit;
   kitG.visible = !!kit && !menu && Object.values(kit).some(v => v > 0 || v === 0);
+  let slot = 0; // vorhandene Teile lückenlos auf die Plätze verteilen
   for (const k in kitBtns) {
     const n = kit ? (kit[k] ?? -1) : -1, b = kitBtns[k];
     b.g.visible = n >= 0 && !menu;
+    if (n >= 0) { const [cx, cz] = CELL[slot++]; b.g.position.set(cx, 0, cz); }
     if (n >= 0) { b.lbl.userData.draw([`${KIT[k].name} ×${n}`]); b.cap.material.color.setHex(n > 0 ? KIT[k].col : 0x59616c); b.cap.material.emissive.setHex(n > 0 ? KIT[k].col : 0x000000); }
   }
 }
