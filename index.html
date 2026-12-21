@@ -42,7 +42,7 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
     <summary>Steuerung</summary>
     <ul>
       <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
-      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 10 Level, dazu die Spielwiese.</li>
+      <li><b>Ziel:</b> Die Wuschel kommen aus der Höhle (A) und wollen ins Haus (B). Räum den Weg frei und bau Brücken. 12 Level, dazu die Spielwiese. Jedes Level bringt eine neue Idee, die späteren kombinieren sie.</li>
       <li><b>Regen</b> lässt Ranken-Brücken wachsen und treibt Mühlräder an (Zugbrücke). <b>Druckplatten</b> öffnen Tore, solange etwas Schweres darauf liegt. Die <b>Krähe</b> verscheuchst du mit der Hand.</li>
       <li><b>Start in AR:</b> Die Welt erscheint auf Brusthöhe vor dir. „Neu platzieren“ stellt sie auf einen echten Tisch.</li>
       <li><b>Kneifen</b> (Daumen + Zeigefinger): Felsen, Klötze und Planken greifen und werfen</li>
@@ -440,7 +440,13 @@ function buildGate(def) {
   const wire = new THREE.Mesh(new THREE.PlaneGeometry(0.003, L).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x3b3f46 }));
   wire.position.set((x + px) / 2, TOP + 0.0007, (z + pz) / 2); wire.rotation.y = Math.atan2(x - px, z - pz); levelG.add(wire);
   obstacles.push({ x: px, z: pz, r: 0.026 });
-  gates.push({ x, z, yaw, door, plate, px, pz, open: 0, pressed: false });
+  const need = def.need || 1, lamps = [];
+  if (need > 1) for (let k = 0; k < need; k++) {
+    const a = Math.atan2(x - px, z - pz) + (k - (need - 1) / 2) * 0.55;
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 8), new THREE.MeshStandardMaterial({ color: 0x4b5563, emissive: 0x000000, roughness: .4 }));
+    lamp.position.set(px + Math.sin(a) * 0.031, TOP + 0.004, pz + Math.cos(a) * 0.031); levelG.add(lamp); lamps.push(lamp);
+  }
+  gates.push({ x, z, yaw, door, plate, px, pz, open: 0, pressed: false, need, lamps, count: -1 });
 }
 function buildVine(def) {
   const d = pathDirAt(def.x, def.z), yaw = Math.atan2(d.dx, d.dz);
@@ -496,8 +502,16 @@ function buildMill(def) {
 }
 function updateMechanics(dt) {
   for (const g of gates) {
-    const pressed = things.some(t => !t.held && !t.carried && t.kind !== 'creature' &&
-      Math.hypot(t.root.position.x - g.px, t.root.position.z - g.pz) < 0.026 && t.root.position.y - t.hy < TOP + 0.012);
+    // Gezählt wird alles, was auf der Platte liegt, auch übereinander gestapelt
+    const count = things.filter(t => !t.held && !t.carried && t.kind !== 'creature' &&
+      Math.hypot(t.root.position.x - g.px, t.root.position.z - g.pz) < 0.03 &&
+      (t.root.position.y - t.hy < TOP + 0.012 || (t.resting && t.root.position.y - t.hy < TOP + 0.1))).length;
+    if (count !== g.count) {
+      if (g.count >= 0 && g.need > 1 && count > g.count && count < g.need) tone(520, 620, 0.1, 'triangle', 0.08);
+      g.count = count;
+      g.lamps.forEach((l, k) => { const on = k < count; l.material.color.setHex(on ? 0x86efac : 0x4b5563); l.material.emissive.setHex(on ? 0x22c55e : 0x000000); });
+    }
+    const pressed = count >= g.need;
     if (pressed !== g.pressed) { g.pressed = pressed; tone(pressed ? 440 : 330, pressed ? 660 : 220, 0.15, 'triangle', 0.1); }
     g.open = clamp(g.open + (pressed ? 1 : -1) * dt / 0.6, 0, 1);
     g.door.position.y = TOP - g.open * 0.04;
@@ -618,45 +632,75 @@ function updateCrow(dt) {
 
 // ---------- Level ----------
 // Weg: Wegpunkte von A nach B. Flüsse: x,z Mitte, a Fließrichtung (rad), w Breite, len Länge.
+// Welt „Gemäßigt“: jedes Level bringt genau eine neue Idee (neu/how), die späteren Level kombinieren sie.
+//  1 Greifen → 2 Stapel abbauen → 3 Brücke → 4 Brücke suchen → 5 Druckplatte → 6 schwere Platte (Stapeln)
+//  7 Regen/Ranke → 8 Stoppschild → 9 Mühle (Regen + Stopp) → 10 Krähe → 11 + 12 alles zusammen
 const LEVELS = [
-  { name: 'Steine weg', tip: 'Räum die Felsbrocken vom Weg, damit die Wuschel nach Hause kommen.',
+  { id: 'steine', name: 'Steine weg', neu: 'Greifen und Werfen', how: 'Daumen und Zeigefinger zusammen = greifen, loslassen = werfen',
+    tip: 'Felsbrocken versperren den Weg. Nimm sie weg, damit die Wuschel nach Hause kommen.',
     path: [[-0.165, 0.05], [0.165, -0.05]], boulders: [[-0.066, 0.02], [0.016, -0.005], [0.092, -0.028]], count: 5, par: 40 },
-  { name: 'Die Brücke', tip: 'Leg die Planke über den Fluss. Mit Zeigen setzt du ein Stoppschild.',
-    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: 0.03, z: 0, a: Math.PI / 2, w: 0.032, len: 0.36 }],
-    planks: [[-0.07, 0.11, 0.4]], boulders: [[-0.1, 0.004]], count: 6, par: 60 },
-  { name: 'Kurvenweg', tip: 'Ein Turm versperrt die Kurve. Bau ihn ab!',
+  { id: 'turm', name: 'Der Turm', neu: 'Klötze abbauen', how: 'Ein Turm ist schwer: nimm ihn Klotz für Klotz von oben ab',
+    tip: 'Ein bunter Turm versperrt die Kurve. Bau ihn ab, aber wirf die Klötze nicht auf den Weg.',
     path: [[-0.15, -0.12], [-0.03, -0.07], [0, 0.06], [0.15, 0.11]], towers: [[-0.015, -0.005, 3]],
-    boulders: [[-0.09, -0.095], [0.075, 0.085]], count: 6, par: 55 },
-  { name: 'Zwei Flüsse', tip: 'Zwei Flüsse, zwei Planken. Eine liegt unter einem Felsen.',
+    boulders: [[-0.09, -0.095], [0.075, 0.085]], count: 6, par: 50 },
+  { id: 'bruecke', name: 'Die Brücke', neu: 'Brücken bauen', how: 'Leg die Planke quer über den Fluss, beide Enden aufs Ufer',
+    tip: 'Wuschel können nicht schwimmen. Leg die Planke über den Fluss, dann laufen sie drüber.',
+    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: 0.03, z: 0, a: Math.PI / 2, w: 0.032, len: 0.36 }],
+    planks: [[-0.07, 0.11, 0.4]], boulders: [[-0.1, 0.004]], count: 6, par: 55 },
+  { id: 'zweifluesse', name: 'Versteckte Planke', neu: 'Suchen', how: 'Nicht alles liegt offen herum: schau unter die Felsen',
+    tip: 'Zwei Flüsse, aber nur eine Planke zu sehen. Die zweite liegt unter einem Felsen.',
     path: [[-0.17, 0.09], [0, 0.09], [0, -0.09], [0.17, -0.09]],
     rivers: [{ x: -0.085, z: 0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }, { x: 0.085, z: -0.09, a: Math.PI / 2, w: 0.032, len: 0.14 }],
-    planks: [[-0.08, -0.06, 0.2], [0.075, 0.06, -0.3]], boulders: [[0.075, 0.06, 0.06]], count: 6, par: 75 },
-  { name: 'Alles zusammen', tip: 'Felsen, Turm und Fluss. Diesmal sind es acht Wuschel und sie sind schneller.',
-    path: [[-0.16, -0.08], [-0.06, 0.08], [0.06, -0.08], [0.16, 0.08]],
-    rivers: [{ x: 0, z: 0, a: 0.6435, w: 0.032, len: 0.12 }],
-    boulders: [[-0.11, 0.0], [0.11, 0.0]], towers: [[-0.135, -0.04, 2]], planks: [[0.04, 0.15, 1.2]],
-    count: 8, interval: 1.4, par: 70 },
-  { name: 'Regenmacher', tip: 'Kein Brett weit und breit. Lass es mit der flachen Hand über dem Samen am Ufer regnen, bis die Ranke drüben ist.',
-    path: [[-0.17, 0.02], [0.17, 0.02]], rivers: [{ x: 0.02, z: 0.02, a: Math.PI / 2, w: 0.04, len: 0.36 }],
-    vines: [{ x: 0.02, z: 0.02 }], boulders: [[-0.1, 0.025]], count: 6, par: 50 },
-  { name: 'Die Mühle', tip: 'Regen aufs Mühlrad senkt die Zugbrücke. Hörst du auf, geht sie wieder hoch. Ein Stoppschild hilft.',
-    path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
-    mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 6, par: 60 },
-  { name: 'Das Tor', tip: 'Das Tor ist nur offen, solange etwas Schweres auf der Platte liegt. Der Fels auf dem Weg passt genau.',
+    planks: [[-0.08, -0.06, 0.2], [0.075, 0.06, -0.3]], boulders: [[0.075, 0.06, 0.06]], count: 6, par: 70 },
+  { id: 'tor', name: 'Das Tor', neu: 'Druckplatte', how: 'Das Tor ist offen, solange etwas Schweres auf der Platte liegt',
+    tip: 'Ein Tor versperrt den Weg. Der Fels auf dem Weg passt genau auf die graue Platte.',
     path: [[-0.16, 0.08], [0, -0.02], [0.16, 0.06]], gates: [{ seg: 2, t: 0.5, plate: [0.03, 0.13] }],
     boulders: [[-0.08, 0.03]], count: 6, par: 50 },
-  { name: 'Krähenalarm', tip: 'Eine Krähe klaut Planken und Wuschel. Fass mit der Hand nach ihr, dann lässt sie los.',
+  { id: 'schwer', name: 'Doppelt schwer', neu: 'Stapeln', how: 'Die Lämpchen an der Platte zeigen, wie viele Dinge draufmüssen',
+    tip: 'Diese Platte braucht zwei Dinge übereinander. Die Klötze vom Turm passen gut.',
+    path: [[-0.17, 0.06], [0, -0.04], [0.17, 0.06]], gates: [{ seg: 2, t: 0.55, plate: [0, 0.11], need: 2 }],
+    towers: [[-0.085, 0.01, 2]], count: 6, par: 55 },
+  { id: 'regen', name: 'Regenmacher', neu: 'Regen', how: 'Flache Hand über der Welt, Handfläche nach unten = Regenwolke',
+    tip: 'Kein Brett weit und breit. Lass es über dem Samen am Ufer regnen, bis die Ranke drüben ist.',
+    path: [[-0.17, 0.02], [0.17, 0.02]], rivers: [{ x: 0.02, z: 0.02, a: Math.PI / 2, w: 0.04, len: 0.36 }],
+    vines: [{ x: 0.02, z: 0.02 }], boulders: [[-0.1, 0.025]], count: 6, par: 50 },
+  { id: 'stopp', name: 'Nur ein Brett', neu: 'Stoppschild', how: 'Zeig auf den Weg und halte still, bis der Kreis voll ist',
+    tip: 'Nur eine Planke für zwei Flüsse. Halte die Wuschel mit dem Stoppschild auf, bevor du die Planke umlegst.',
+    path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.065, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
+    planks: [[-0.003, 0.11, 1.2]], count: 6, par: 70 },
+  { id: 'muehle', name: 'Die Mühle', neu: 'Mühlrad', how: 'Regen aufs Mühlrad senkt die Zugbrücke, ohne Regen geht sie wieder hoch',
+    tip: 'Lass es aufs Mühlrad regnen. Mit dem Stoppschild schickst du die Wuschel erst los, wenn die Brücke unten ist.',
+    path: [[-0.17, -0.03], [0.17, -0.03]], rivers: [{ x: 0.04, z: -0.03, a: Math.PI / 2, w: 0.036, len: 0.34 }],
+    mills: [{ x: 0.04, z: -0.03, wheel: [0.1, 0.1] }], count: 6, par: 60 },
+  { id: 'kraehe', name: 'Krähenalarm', neu: 'Krähe', how: 'Greif mit der Hand nach der Krähe, dann lässt sie los und fliegt weg',
+    tip: 'Eine Krähe klaut Planken und Wuschel. Pass auf und verscheuch sie.',
     path: [[-0.17, 0], [0.17, 0]], rivers: [{ x: -0.06, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }, { x: 0.07, z: 0, a: Math.PI / 2, w: 0.032, len: 0.3 }],
-    planks: [[-0.12, 0.1, 0.3], [0.0, -0.12, -0.4]], crow: 9, crowEvery: 12, count: 6, par: 70 },
-  { name: 'Finale', tip: 'Mühle, Tor und Krähe. Acht Wuschel. Viel Glück, Riese!',
+    planks: [[-0.13, 0.075, 1.4], [0.005, -0.12, -0.9]], crow: 9, crowEvery: 12, count: 6, par: 70 },
+  { id: 'regentor', name: 'Ranke und Turm', tip: 'Regen für die Ranke, zwei Klötze für die Platte. Und die Krähe schaut auch vorbei.',
+    path: [[-0.17, -0.06], [0, -0.06], [0, 0.08], [0.17, 0.08]],
+    rivers: [{ x: -0.09, z: -0.06, a: Math.PI / 2, w: 0.04, len: 0.14 }], vines: [{ x: -0.09, z: -0.06 }],
+    gates: [{ seg: 3, t: 0.5, plate: [0.09, -0.06], need: 2 }], towers: [[0, 0.01, 2]],
+    crow: 20, crowEvery: 16, count: 7, interval: 1.6, par: 80 },
+  { id: 'finale', name: 'Finale', tip: 'Mühle, schwere Platte und Krähe. Acht Wuschel. Viel Glück, Riese!',
     path: [[-0.16, -0.1], [-0.04, 0.06], [0.06, -0.06], [0.16, 0.1]],
     rivers: [{ x: -0.1, z: -0.02, a: -0.6435, w: 0.036, len: 0.14 }],
-    mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1] }],
-    boulders: [[0.11, 0.02]], crow: 15, crowEvery: 14, count: 8, interval: 1.6, par: 95 },
-  { name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
+    mills: [{ x: -0.1, z: -0.02, wheel: [-0.16, 0.06] }], gates: [{ seg: 2, t: 0.5, plate: [0.07, 0.1], need: 2 }],
+    boulders: [[0.11, 0.02]], towers: [[0.135, 0.06, 2]], crow: 15, crowEvery: 14, count: 8, interval: 1.6, par: 100 },
+  { id: 'wiese', name: 'Spielwiese', sandbox: true, tip: 'Freies Spielen. Zeigen = Ziel, flache Hand = Regen.' }
 ];
 let L = null, levelIdx = 0;
-let progress = []; try { progress = JSON.parse(localStorage.getItem('riese-stars') || '[]'); } catch (e) {}
+// Sterne je Level-ID (alte Speicherung nach Position wird einmalig übernommen)
+const OLD_IDS = ['steine', 'bruecke', 'turm', 'zweifluesse', 'alles', 'regen', 'muehle', 'tor', 'kraehe', 'finale'];
+let progress = {};
+try {
+  progress = JSON.parse(localStorage.getItem('riese-sterne') || 'null');
+  if (!progress) {
+    progress = {};
+    const old = JSON.parse(localStorage.getItem('riese-stars') || '[]');
+    old.forEach((s, i) => { if (s && OLD_IDS[i] && LEVELS.some(l => l.id === OLD_IDS[i])) progress[OLD_IDS[i]] = s; });
+  }
+} catch (e) { progress = {}; }
+const starsOf = i => progress[LEVELS[i].id] || 0;
 
 function clearLevel() {
   for (const inp of allInputs) release(inp);
@@ -684,7 +728,11 @@ function loadLevel(i) {
     (def.rivers || []).forEach(r => buildRiver({ ...r }));
     buildPath(); buildCaveAndHome();
     (def.gates || []).forEach(buildGate); (def.vines || []).forEach(buildVine); (def.mills || []).forEach(buildMill);
+    // Bäume nicht auf Planken, Felsen oder Türme setzen: kurz als Hindernis vormerken
+    const nObs = obstacles.length;
+    [...(def.planks || []), ...(def.boulders || []), ...(def.towers || [])].forEach(([x, z]) => obstacles.push({ x, z, r: 0.045 }));
     buildDecor(7, 0.045);
+    obstacles.length = nObs;
     (def.planks || []).forEach(([x, z, yaw]) => makeBlock('plank', 0xc8814a, { x, z, yaw, y: TOP + 0.01 }));
     (def.towers || []).forEach(([x, z, n]) => { for (let k = 0; k < n; k++) makeBlock('cube', blockCols[k % 6], { x, z, yaw: 0, y: TOP + 0.016 + k * 0.032 }); });
     (def.boulders || []).forEach(([x, z, y]) => makeBoulder({ x, z, yaw: rand(0, 6), y: TOP + (y || 0.03) }));
@@ -702,8 +750,8 @@ function checkWin() {
   L.done = true;
   const par = L.def.par;
   L.stars = (L.time <= par && L.splashes === 0) ? 3 : (L.time <= par * 1.6 ? 2 : 1);
-  progress[levelIdx] = Math.max(progress[levelIdx] || 0, L.stars);
-  try { localStorage.setItem('riese-stars', JSON.stringify(progress)); } catch (e) {}
+  progress[L.def.id] = Math.max(progress[L.def.id] || 0, L.stars);
+  try { localStorage.setItem('riese-sterne', JSON.stringify(progress)); } catch (e) {}
   [523, 659, 784, 1047].forEach((f, k) => setTimeout(() => tone(f, f, 0.22, 'triangle', 0.12), k * 110));
   burstConfetti(homeAt);
   showHint('won');
@@ -729,8 +777,9 @@ function showHint(kind) {
   const d = L.def;
   if (kind === 'won') { hint.userData.draw([`Geschafft! ${starStr(L.stars)}`, `Zeit ${fmtTime(L.time)}  ·  Verloren: ${L.splashes}`, L.stars < 3 ? `Für 3 Sterne: unter ${fmtTime(L.def.par)} und keiner verloren` : 'Alle drei Sterne!', '„Weiter“ antippen für das nächste Level']); hintT = 8; return; }
   if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
-  else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, 'Kneifen: Felsen und Klötze greifen und wegwerfen', 'Zeigen und kurz halten: Stoppschild auf den Weg', `Alle ${d.count} Wuschel von A nach B bringen`]);
-  hintT = 14;
+  else if (d.neu) hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, `Neu: ${d.neu}`, d.how, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
+  else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
+  hintT = d.neu ? 18 : 14;
 }
 const hud = textPlane(0.3, 0.05, 1024); backG.add(hud); hud.position.set(0, TOP + 0.17, -R - 0.02);
 let hudText = '';
@@ -747,14 +796,14 @@ function updateHud() {
 // ---------- Spielmenü: Welten und Level ----------
 // Jede Welt hat ihre Level (Indizes in LEVELS). Verschlossene Welten kommen später.
 const WORLDS = [
-  { name: 'Gemäßigt', col: 0x6fbf5a, levels: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], sandbox: 10 },
+  { name: 'Gemäßigt', col: 0x6fbf5a, levels: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], sandbox: 12 },
   { name: 'Wüste', col: 0xe9c46a, locked: true },
   { name: 'Eiswelt', col: 0xcfe8f7, locked: true },
   { name: 'Vulkan', col: 0xc8553d, locked: true }
 ];
 let curWorld = WORLDS[0], menuMsg = '', menuHintShown = false;
-const levelOpen = i => i === 0 || (progress[i - 1] || 0) > 0;
-const worldStars = w => (w.levels || []).reduce((a, i) => a + (progress[i] || 0), 0);
+const levelOpen = i => i === 0 || starsOf(i - 1) > 0;
+const worldStars = w => (w.levels || []).reduce((a, i) => a + starsOf(i), 0);
 const worldMax = w => (w.levels || []).length * 3;
 const GREY = new THREE.Color(0x6b7280);
 const tint = (c, locked) => locked ? new THREE.Color(c).lerp(GREY, 0.65).getHex() : c;
@@ -828,7 +877,7 @@ const levelTiles = [];
 function buildLevelTiles() {
   while (levelTiles.length) { const b = levelTiles.pop(); buttons.splice(buttons.indexOf(b), 1); b.g.removeFromParent(); }
   const ids = [...curWorld.levels, ...(curWorld.sandbox != null ? [curWorld.sandbox] : [])];
-  const cols = 4, dx = 0.09, dz = 0.1, rows = Math.ceil(ids.length / cols);
+  const cols = 4, dx = 0.09, rows = Math.ceil(ids.length / cols), dz = rows > 3 ? 0.082 : 0.1;
   let pulsed = false;
   ids.forEach((i, n) => {
     const row = Math.floor(n / cols), inRow = Math.min(cols, ids.length - row * cols), col = n % cols;
@@ -841,7 +890,7 @@ function buildLevelTiles() {
     if (def.sandbox) { const t = makeTree(0.45); t.position.y = 0.005; b.cap.add(t); b.lbl.userData.draw(['Spielwiese', 'frei spielen']); }
     else if (!open) { const lk = makeLock(0.9); lk.position.y = 0.005; b.cap.add(lk); b.lbl.userData.draw([def.name, 'gesperrt']); }
     else {
-      const st = progress[i] || 0;
+      const st = starsOf(i);
       b.lbl.userData.draw([def.name, st ? starStr(st) : 'neu']);
       const num = numberPlane(n + 1); num.position.set(0, 0.0055, -0.004); b.cap.add(num);
       // Drei Sterne als kleine Edelsteine auf der Kachel: gold = verdient, grau = fehlt noch
