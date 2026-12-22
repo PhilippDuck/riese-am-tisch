@@ -46,7 +46,7 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
   <details>
     <summary>Steuerung</summary>
     <ul>
-      <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = unter der Zielzeit und keiner verloren, 2 = etwas langsamer, 1 = geschafft.</li>
+      <li><b>Spielmenü:</b> Zuerst wählst du eine Welt (bisher ist „Gemäßigt“ offen, Wüste, Eiswelt und Vulkan kommen noch), dann ein Level. Jedes geschaffte Level schaltet das nächste frei. Sterne: 3 = alle zu Hause, 2 = einer verirrt, 1 = geschafft.</li>
       <li><b>Ablauf:</b> Erst bauen, dann „Los!“ antippen. Der Anführer mit Krone läuft voraus, alle anderen folgen genau seiner Spur. Mindestens die Hälfte muss ins Haus, 3 Sterne gibt es, wenn alle heil ankommen.</li>
       <li><b>Bauen:</b> Links neben der Insel steht die Kiste mit dem Bauvorrat (Bretter, Zäune, Klötze, Stufen, Rampen). Mit Daumen und Zeigefinger hineingreifen und herausnehmen; zurückwerfen legt es wieder hinein. Eine Rampe überwindet eine Hügelstufe und rastet an der Kante ein.</li>
       <li><b>Hüten:</b> Hand auf den Tisch = Wand (kostet Kraft), Zeigen = Lockstern. Wackelt ein Wuschel mit „!“ an Kante oder Ufer, hast du 2 Sekunden, ihn zurückzuschubsen. Träumer mit „?“ verlassen die Reihe, Zäune halten sie auf.</li>
@@ -56,9 +56,8 @@ ul{margin:6px 0 0;padding-left:18px;color:#c3ccd6;font-size:14px}
       <li><b>Kneifen</b> (Daumen + Zeigefinger): Felsen, Klötze und Planken greifen und werfen</li>
       <li><b>Zeigen und kurz halten</b> auf die Wiese: Lockstern, ruhige Wuschel laufen hin (auf der Spielwiese: Ziel)</li>
       <li><b>Flache Hand</b>, Handfläche nach unten, über der Welt: Regenwolke</li>
-      <li><b>Beide Hände ins Leere kneifen</b>: Welt drehen, zoomen, verschieben</li>
-      <li><b>Knöpfe rechts neben der Insel</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Neu platzieren, Menü, Neustart, Pause, Weiter. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
-      <li><b>Debug</b> zeigt über jeder Hand die erkannte Geste, den Kneif-Abstand und die Fingerkrümmung</li>
+      <li><b>Welt bewegen:</b> Knopf am Pult antippen (das Spiel pausiert), mit beiden Händen kneifen und die Insel drehen, zoomen oder verschieben, dann „Fertig“ antippen</li>
+      <li><b>Knöpfe rechts neben der Insel</b> von oben antippen oder direkt daran kneifen (Controller: draufzielen + Trigger): Neu platzieren, Menü, Neustart, Pause, Welt bewegen, Weiter. „Neu platzieren“ kurz halten, „Weiter“ vor dem Ziel 1 s halten zum Überspringen</li>
       <li>Controller: Trigger = Kneifen (auch per Strahl), Griff = Zeigen</li>
       <li>Am PC: Maus dreht die Ansicht, Objekte ziehen und werfen, Klick auf die Wiese = Lockstern, Maustaste halten und ziehen = Hand-Wand, Taste R halten = Regen</li>
     </ul>
@@ -351,8 +350,11 @@ function makeButton(x, color, text, onPress, hold = 0, z = 0, panel = panelR) {
 }
 // Sichtbar = der Knopf und alle Eltern sind sichtbar (Menü- und Spielknöpfe werden ein- und ausgeblendet)
 let paused = false, userPause = false;
+let moveMode = false; // „Welt bewegen“: nur dann lässt sich die Insel mit beiden Händen drehen, zoomen, verschieben
 function shown(b) { for (let o = b.cap; o; o = o.parent) if (!o.visible) return false; return true; }
-const shownCaps = () => buttons.filter(shown).map(b => b.cap);
+// Beim Bewegen der Welt ist nur der Knopf zum Ausschalten bedienbar, und keiner, solange beide Hände ziehen
+const usable = b => shown(b) && !two.active && (!moveMode || b === moveBtn);
+const shownCaps = () => buttons.filter(usable).map(b => b.cap);
 
 // ---------- Dynamische Objekte ----------
 const things = [], creatures = [];
@@ -900,13 +902,14 @@ function checkWin() {
 // ---------- Knöpfe anlegen ----------
 let mode = 'placed';
 // Knöpfe stehen rechts neben der Insel (nicht zwischen dir und dem Spielfeld), von hinten nach vorn
-const CELL = [[-0.037, -0.06], [0.037, -0.06], [-0.037, 0], [0.037, 0], [0, 0.06]]; // Plätze auf einem Pult
+const CELL = [[-0.037, -0.06], [0.037, -0.06], [-0.037, 0], [0.037, 0], [-0.037, 0.06], [0.037, 0.06]]; // Plätze auf einem Pult
 const btnAt = (k, color, text, fn, hold = 0, panel = panelR) => makeButton(CELL[k][0], color, text, fn, hold, CELL[k][1], panel);
 const placeBtn = btnAt(0, 0x3b82f6, 'Neu platzieren', () => { if (renderer.xr.isPresenting) enterPlacing(); }, 0.6);
 const menuBtn = btnAt(1, 0xf4a261, 'Menü', () => openMenu(menu === 'levels' ? 'worlds' : 'levels'));
 const restartBtn = btnAt(2, 0xff8fab, 'Neustart', () => loadLevel(levelIdx));
 const pauseBtn = btnAt(3, 0x94a3b8, 'Pause', () => { userPause = !userPause; pauseBtn.lbl.userData.draw([userPause ? 'Weiterspielen' : 'Pause']); });
-const nextBtn = btnAt(4, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0);
+const moveBtn = btnAt(4, 0xa78bfa, 'Welt bewegen', () => { if (renderer.xr.isPresenting) setMoveMode(!moveMode); });
+const nextBtn = btnAt(5, 0x4ade80, 'Weiter', () => { if (L && L.phase === 'build') startHerd(); else nextLevel(); }, () => (L && ((L.done && !L.failed) || L.sandbox || L.phase === 'build')) ? 0 : 1.0);
 const resetBtn = btnAt(2, 0xe63946, 'Alles löschen (halten)', () => resetProgress(), 3);
 // ---------- Bauvorrat als Grabbelkiste links neben der Insel ----------
 // Die Teile liegen sichtbar in der Kiste. Mit Daumen und Zeigefinger hineingreifen = Teil herausnehmen.
@@ -1188,7 +1191,7 @@ function showHint(kind) {
     hintT = 9; return;
   }
   if (kind === 'wild') { drawTypeCard(hint, L.wild, true); hintT = 9; return; }
-  if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Beide Hände ins Leere kneifen: Welt bewegen']);
+  if (L.sandbox) hint.userData.draw(['Spielwiese', 'Kneifen: greifen und werfen', 'Zeigen und halten: Ziel für die Wuschel', 'Flache Hand: Regenwolke', 'Knopf „Welt bewegen“: drehen, zoomen, verschieben']);
   else if (d.neu) drawIntroCard(hint, d, d.probe ? 'Probe' : levelIdx + 1);
   else hint.userData.draw([`Level ${levelIdx + 1}: ${d.name}`, d.tip, `Bring alle ${d.count} Wuschel von A nach B`]);
   hintT = d.neu ? 18 : 14;
@@ -1213,6 +1216,7 @@ function updateHud() {
   }
   else lines = [`${L.def.probe ? 'Probe' : `Level ${levelIdx + 1}/${WORLDS[0].levels.length}`} · ${L.def.name}`, `Zu Hause ${L.saved}/${L.def.count}  ·  ${fmtTime(L.time)}  ·  Verloren ${L.splashes}`];
   if (paused) lines = ['⏸ Pause', '„Weiterspielen“ antippen'];
+  if (moveMode) lines = [menu ? 'Welt bewegen' : '⏸ Pause  ·  Welt bewegen', 'Mit beiden Händen kneifen und ziehen, dann „Fertig“ antippen'];
   const txt = lines.join('|');
   if (txt !== hudText) { hudText = txt; hud.userData.draw(lines); }
 }
@@ -1695,6 +1699,7 @@ function onPinchStart(inp) {
   inp.btn = null;
   if (mode === 'placing') { if (inp.kind !== 'mouse') placeWorld(); return; }
   if (inp.kind !== 'mouse') { const b = buttonAt(inp); if (b) { inp.btn = b; b.pressed = false; b.holdT = 0; return; } }
+  if (moveMode) { inp.freePinch = true; return; } // nichts greifen, nur die Welt bewegen
   if ((inp.kind === 'controller' || inp.kind === 'screen') && crowHit(inp.rayO, inp.rayD)) { scareCrow(); return; }
   let t = inp.forced; inp.forced = null;
   if (!t && (inp.kind === 'hand' || inp.kind === 'controller')) t = nearestThing(inp.pinchPoint);
@@ -1713,12 +1718,16 @@ function onPinchEnd(inp) { release(inp); inp.freePinch = false; inp.rayGrab = fa
 const two = { active: false, wait: 0, startDist: 0, startAng: 0, startScale: 1, startRot: 0, local: new THREE.Vector3() };
 const twoLine = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3)), new THREE.LineBasicMaterial({ color: 0xffd166 }));
 twoLine.frustumCulled = false; twoLine.visible = false; scene.add(twoLine);
+function setMoveMode(on) {
+  if (on === moveMode) return; moveMode = on;
+  if (on) for (const inp of allInputs) { const t = inp.held; if (t) { release(inp); t.vel.set(0, 0, 0); } }
+  moveBtn.lbl.userData.draw([on ? 'Fertig' : 'Welt bewegen']);
+  for (const b of buttons) if (b !== moveBtn) { const m = b.cap.material; m.transparent = on; m.opacity = on ? 0.25 : 1; m.needsUpdate = true; }
+}
 function updateTwoHand(dt) {
   const [a, b] = xrInputs;
-  // Nur bewusste Geste: beide Hände kneifen fast gleichzeitig ins Leere, nahe der Welt, und halten kurz
-  const near = p => p.distanceTo(world.position) < 0.45 * Math.max(1, world.scale.x);
-  const ok = a.active && b.active && a.pinching && b.pinching && a.freePinch && b.freePinch &&
-    Math.abs(a.pinchStartT - b.pinchStartT) < 0.4 && near(a.pinchPoint) && near(b.pinchPoint);
+  // Nur im eingeschalteten Modus: beide Hände kneifen, dann ziehen
+  const ok = moveMode && a.active && b.active && a.pinching && b.pinching && a.freePinch && b.freePinch;
   if (!ok) {
     if (two.active) { two.active = false; anchorWorld(); tone(450, 300, 0.1, 'sine', 0.08); }
     two.wait = 0; twoLine.visible = false; return;
@@ -1732,7 +1741,7 @@ function updateTwoHand(dt) {
   if (!two.active) {
     two.wait += dt;
     twoLine.material.color.setHex(0x94a3b8);
-    if (two.wait < 0.25) return;
+    if (two.wait < 0.1) return;
     Object.assign(two, { active: true, startDist: dist, startAng: ang, startScale: world.scale.x, startRot: world.rotation.y });
     two.local.copy(world.worldToLocal(mid.clone()));
     twoLine.material.color.setHex(0xffd166);
@@ -1752,7 +1761,7 @@ function updateTwoHand(dt) {
 // ---------- Zeigen ----------
 function updatePointing(inp, dt) {
   const v = inp.vis;
-  if (!inp.active || !inp.pointing || inp.held) { inp.aimT = 0; inp.aimFired = false; v.aim.visible = false; v.ray.visible = false; return; }
+  if (!inp.active || !inp.pointing || inp.held || moveMode || paused) { inp.aimT = 0; inp.aimFired = false; v.aim.visible = false; v.ray.visible = false; return; }
   const p = rayToPlatform(inp.rayO, inp.rayD);
   const pos = v.ray.geometry.attributes.position;
   pos.setXYZ(0, inp.rayO.x, inp.rayO.y, inp.rayO.z);
@@ -1801,7 +1810,7 @@ function pressButton(b) { b.cool = 0.8; b.push = 1; tone(880, 1320, 0.12, 'trian
 function buttonAt(inp) {
   // Kneifen nahe an einer Knopfkappe, oder Controller-/Handy-Strahl trifft eine Kappe
   for (const b of buttons) {
-    if (!shown(b)) continue;
+    if (!usable(b)) continue;
     b.cap.getWorldPosition(V3);
     if (V3.distanceTo(inp.pinchPoint) < ((b.r || 0.015) + 0.015) * Math.max(1, world.scale.x)) return b;
   }
@@ -1815,7 +1824,7 @@ function buttonAt(inp) {
 function updateButtons(dt) {
   for (const b of buttons) {
     b.cool -= dt;
-    if (!shown(b)) { b.pressed = false; b.armed = false; b.holdT = 0; b.ring.visible = false; continue; }
+    if (!usable(b)) { b.pressed = false; b.armed = false; b.holdT = 0; b.ring.visible = false; continue; }
     const br = b.r || 0.015;
     b.cap.getWorldPosition(V3); world.worldToLocal(V3); b.x = V3.x; b.z = V3.z;
     const fr = b.frame || b.g; fr.updateMatrixWorld();
@@ -1852,14 +1861,14 @@ function updateHover() {
   const hov = new Set();
   for (const inp of xrInputs) {
     inp.hoverThing = null;
-    if (inp.active && !inp.held && !inp.pinching && (inp.kind === 'hand' || inp.kind === 'controller')) {
+    if (!moveMode && inp.active && !inp.held && !inp.pinching && (inp.kind === 'hand' || inp.kind === 'controller')) {
       inp.hoverThing = nearestThing(inp.pinchPoint);
       if (inp.hoverThing) hov.add(inp.hoverThing);
     }
   }
   if (crateG.visible) crateItems.children.forEach(g => {
     g.getWorldPosition(V2);
-    const near = xrInputs.some(inp => inp.active && !inp.held && (inp.kind === 'hand' || inp.kind === 'controller') && V2.distanceTo(inp.pinchPoint) < 0.035);
+    const near = !moveMode && xrInputs.some(inp => inp.active && !inp.held && (inp.kind === 'hand' || inp.kind === 'controller') && V2.distanceTo(inp.pinchPoint) < 0.035);
     g.userData.mat.emissive.setHex(near ? 0x4a4a4a : 0x000000);
   });
   for (const t of things) {
@@ -1879,7 +1888,7 @@ function updateInteractions(dt) {
   if (mode !== 'placed') return;
   updateTwoHand(dt);
   for (const inp of xrInputs) updatePointing(inp, dt);
-  updateRainInput(dt);
+  if (!moveMode) updateRainInput(dt);
   updateButtons(dt);
   updateHover();
 }
@@ -2746,7 +2755,7 @@ renderer.xr.addEventListener('sessionstart', () => {
   mode = 'wait'; autoPlace = 3; world.scale.setScalar(1);
 });
 renderer.xr.addEventListener('sessionend', () => {
-  hitTestSource = null; isAR = false; worldAnchor = null;
+  hitTestSource = null; isAR = false; worldAnchor = null; setMoveMode(false);
   xrInputs.forEach(inp => { inp.hitSource = null; inp.hadHand = false; });
   env.visible = true; scene.background = BG;
   $('ui').style.display = '';
@@ -2842,7 +2851,7 @@ renderer.setAnimationLoop((time, frame) => {
   if (renderer.xr.isPresenting && mode === 'wait' && autoPlace > 0 && --autoPlace === 0 && !placeInFront()) autoPlace = 2;
   if (mode === 'placing') updatePlacing(frame, dt);
   updateInteractions(dt);
-  paused = userPause && !menu && !!L && !L.done;
+  paused = (userPause || moveMode) && !menu && !!L && !L.done;
   if (mode === 'placed' && !menu && !paused) { updateThings(dt); if (L.sandbox) updateCreatures(dt); else { updateMechanics(dt); updateWalkers(dt); } }
   updateConfetti(dt); updateHud();
   updateFx(dt);
